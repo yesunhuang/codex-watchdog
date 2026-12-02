@@ -156,7 +156,7 @@ class AgyNative:
             if (parent / '.git').exists() or (parent / '.agents').exists():
                 raise AgentUnavailable('headless_inline_cwd_inherits_workspace')
 
-    def run(self, prompt, *, session=None, before_feed):
+    def run(self, prompt, *, session=None, before_feed, capture_sink=None):
         self.preflight()
         if not isinstance(prompt, str) or not 0 < len(prompt.encode('utf8')) <= 32768:
             raise ValueError('headless_prompt_budget')
@@ -197,7 +197,8 @@ class AgyNative:
         try:
             # No input is written until the exact child PID/birth is durably saved.
             # A crash in the Popen->record gap closes stdin with no submitted turn.
-            before_feed(process_identity(child.pid))
+            identity = process_identity(child.pid)
+            before_feed(identity)
             data = (json.dumps(dict(event='user', message=dict(content=prompt))) + '\n').encode('utf8')
 
             def feed():
@@ -221,8 +222,14 @@ class AgyNative:
             if failed.is_set() or feeder.is_alive() or any(thread.is_alive() for thread in threads):
                 return dict(outcome='uncertain', reason='native_pipe_or_deadline',
                             conversation_id=session, automatic_retry=False)
-            return parse_capture(bytes(buffers['stdout']), bytes(buffers['stderr']), child.returncode,
-                                 expected_session=session, cwd=self.cwd)
+            if capture_sink is not None:
+                capture_sink(dict(stdout=bytes(buffers['stdout']).decode('utf8', errors='replace'),
+                    stderr=bytes(buffers['stderr']).decode('utf8', errors='replace'),
+                    returncode=child.returncode, native_process=identity))
+            result = parse_capture(bytes(buffers['stdout']), bytes(buffers['stderr']), child.returncode,
+                                   expected_session=session, cwd=self.cwd)
+            result['native_process'] = identity
+            return result
         finally:
             if child.poll() is None:
                 child.kill()

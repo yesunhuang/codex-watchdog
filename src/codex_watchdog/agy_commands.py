@@ -74,6 +74,13 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
         thread.start()
         try:
             while True:
+                stop_request = backend.directory / 'stop-request.json'
+                if stop_request.exists():
+                    from .antigravity_hook import read_json
+                    requested = read_json(stop_request, 8192)
+                    if (requested.get('target') == backend.target.to_dict()
+                            and requested.get('worker_epoch') == backend.worker['worker_epoch']):
+                        break
                 actions = (lambda: lifecycle(backend, notifier), backend.observe_git)
                 if once:
                     actions += (poller.poll_once,)
@@ -125,6 +132,13 @@ def run(args):
                 result = dict(status='bound', target=backend.target.to_dict(), model=MODEL,
                               queue=backend.queue.summary(), original_gui_attach=False,
                               tool_policy='inline-text-only')
+            elif args.command == 'agy-headless-stop':
+                from .antigravity_hook import read_json
+                owner = read_json(backend.directory / 'owner.json', 8192)
+                backend.available(backend.target)
+                InstructionStore._atomic_json(backend.directory / 'stop-request.json',
+                    dict(schema_version=1, target=backend.target.to_dict(), worker_epoch=owner['worker_epoch']))
+                result = dict(status='stop_requested', target=backend.target.to_dict())
             elif args.command == 'agy-headless-activate':
                 # Explicit operator activity; restart/polling never refreshes TTL.
                 backend._check_paths()
@@ -132,6 +146,7 @@ def run(args):
                                               dict(schema_version=1, requested_at=time.time()))
                 result = dict(status='activation_requested', target=backend.target.to_dict())
             else:
+                backend.diagnostic_capture = args.diagnostic_capture
                 notifier, relay, poller = services(backend)
                 monitor(backend, notifier, relay, poller, once=args.once, poll_seconds=args.poll_seconds)
                 result = dict(status='stopped', target=backend.target.to_dict())

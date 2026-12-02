@@ -130,6 +130,7 @@ class HeadlessBackend:
         self.worker = None
         self.stop = threading.Event()
         self.busy = False
+        self.diagnostic_capture = False
 
     def _check_paths(self):
         for path in (self.runtime, self.directory, self.binding_path, self.queue.path,
@@ -229,7 +230,12 @@ class HeadlessBackend:
                 if read_json(self.directory / 'owner.json', 8192) != self.worker:
                     raise AgentUnavailable('headless_owner_changed_before_native_input')
                 InstructionStore._atomic_json(self.directory / 'native-child.json', child)
-            result = self.native.run(prefix + work['prompt'], session=self.target.thread_id, before_feed=before_feed)
+            def capture_sink(capture):
+                directory = self.directory / 'diagnostic-captures'
+                directory.mkdir(mode=0o700, exist_ok=True)
+                write_new(directory / (sha(work['input_id'].encode()) + '.json'), capture)
+            result = self.native.run(prefix + work['prompt'], session=self.target.thread_id, before_feed=before_feed,
+                                     capture_sink=capture_sink if self.diagnostic_capture else None)
         except Exception as error:
             result = dict(outcome='uncertain', reason=type(error).__name__)
         finally:

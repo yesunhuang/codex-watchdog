@@ -83,9 +83,10 @@ def build_parser() -> argparse.ArgumentParser:
     agy_init.add_argument('--executable', type=_path, required=True)
     agy_init.add_argument('--sha256', required=True)
     agy_init.add_argument('--configuration-sha256', required=True)
-    for name in ('agy-headless-status', 'agy-headless-config-status', 'agy-headless-activate', 'agy-headless-run'):
+    for name in ('agy-headless-status', 'agy-headless-config-status', 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):
         agy = commands.add_parser(name, help='separate opt-in headless backend; never attaches to a GUI')
         if name == 'agy-headless-run':
+            agy.add_argument('--diagnostic-capture', action='store_true', help='retain bounded private native streams for acceptance')
             agy.add_argument('--once', action='store_true')
             agy.add_argument('--poll-seconds', type=float, default=2.0)
 
