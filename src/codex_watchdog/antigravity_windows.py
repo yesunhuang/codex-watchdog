@@ -289,6 +289,7 @@ class WindowsCallbackReader:
         if callback_pid is not None:
             child = self._identity(callback_pid)
             seen = set()
+            frozen_parent = False
             for _ in range(6):
                 require(child.pid not in seen, 'callback_ancestry_cycle')
                 seen.add(child.pid)
@@ -301,9 +302,20 @@ class WindowsCallbackReader:
                     require(type(peer) is int and peer == parent.pid, 'callback_input_pipe_owner_unproven')
                     return dict(callback_authenticated=True, native_writer_exclusive=False,
                         callback_input_pipe_authenticated=True, native_control=False,
+                        callback_frozen_parent_verified=frozen_parent,
                         backend_pid=parent.pid, backend_birth=parent.birth)
-                # Only the vendor's shell wrapper may occur before its backend.
-                require(Path(parent.image).name.casefold() == 'cmd.exe', 'foreign_callback_ancestor')
+                # One-file PyInstaller starts this callback as a worker of its
+                # same-image bootloader. Permit only our own direct parent;
+                # later ancestors still have to be cmd.exe and the exact Google
+                # backend, whose input-pipe ownership remains mandatory.
+                own_bootloader = (child.pid == callback_pid == os.getpid() and
+                    getattr(sys, 'frozen', False) is True and
+                    os.path.normcase(os.path.abspath(child.image)) ==
+                        os.path.normcase(os.path.abspath(sys.executable)) and
+                    os.path.normcase(parent.image) == os.path.normcase(child.image))
+                require(own_bootloader or Path(parent.image).name.casefold() == 'cmd.exe',
+                        'foreign_callback_ancestor')
+                frozen_parent = frozen_parent or own_bootloader
                 child = parent
             raise CallbackRefused('callback_ancestry_budget')
         return dict(current=True, native_writer_exclusive=False, native_control=False)

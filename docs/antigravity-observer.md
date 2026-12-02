@@ -1,8 +1,7 @@
 # Antigravity original-extension observer (experimental)
 
-This source preview adds an **opt-in Windows observer** for one exact conversation
-in Google's official VS Code extension. It is disabled by default and still needs
-native end-to-end acceptance before a release. Existing Codex monitoring and saved
+Version 3 adds an **opt-in Windows observer** for one exact conversation
+in Google's official VS Code extension. It is disabled by default. Existing Codex monitoring and saved
 provider settings are unchanged.
 
 | Capability | Current scope |
@@ -19,7 +18,13 @@ An operator first verifies the exact live window and process roles with VS Code'
 supported `--status` report. The selected Google backend must belong to that
 extension host and workspace. Binding checks current Windows process identities
 and births, the window owner, and approved Microsoft/Google image signatures. The callback input pipe must also identify the pinned Google backend as its server; a descendant process alone is insufficient. Missing pipe-owner evidence refuses that callback.
+The packaged Windows callback may have one direct same-image PyInstaller parent;
+that exception applies only to the current frozen process. It still requires the
+exact Google backend's input pipe, live births and remaining supported ancestry.
 Ambiguous or changed owners are refused instead of selecting the newest process.
+
+Bind an existing conversation with a known exact UUID. Empty conversation drafts
+do not yet have a durable ID. Binding itself does not submit a model task.
 
 Use an existing private runtime outside the workspace, then:
 

@@ -50,6 +50,42 @@ def test_descendant_with_unproven_input_pipe_cannot_forge_callback(tmp_path,peer
         native.current(binding,callback_pid=5)
 
 
+def frozen_fixture(tmp_path,monkeypatch):
+    native,binding,identities,parents,status=fixture_reader(tmp_path)
+    executable=str(tmp_path/'codex-watchdog.exe')
+    identities[5]=replace(identities[5],image=executable)
+    identities[7]=replace(identities[5],pid=7,birth=70)
+    parents[7]=5
+    monkeypatch.setattr(sys,'frozen',True,raising=False)
+    monkeypatch.setattr(sys,'executable',executable)
+    monkeypatch.setattr(os,'getpid',lambda:7)
+    return native,binding,identities,parents
+
+
+def test_frozen_worker_allows_own_direct_bootloader_with_exact_google_pipe(tmp_path,monkeypatch):
+    native,binding,_,_=frozen_fixture(tmp_path,monkeypatch)
+    proof=native.current(binding,callback_pid=7)
+    assert proof['callback_authenticated'] and proof['callback_frozen_parent_verified']
+    assert proof['callback_input_pipe_authenticated'] and not proof['native_control']
+
+
+@pytest.mark.parametrize('change',['not-frozen','foreign-parent','foreign-child','not-self',
+    'second-wrapper','unknown-pipe','foreign-pipe'])
+def test_frozen_wrapper_never_relaxes_other_origin_checks(tmp_path,monkeypatch,change):
+    native,binding,identities,parents=frozen_fixture(tmp_path,monkeypatch)
+    if change=='not-frozen':monkeypatch.setattr(sys,'frozen',False)
+    elif change=='foreign-parent':identities[5]=replace(identities[5],image='foreign.exe')
+    elif change=='foreign-child':identities[7]=replace(identities[7],image='foreign.exe')
+    elif change=='not-self':monkeypatch.setattr(os,'getpid',lambda:8)
+    elif change=='second-wrapper':
+        identities[8]=replace(identities[5],pid=8,birth=55)
+        parents[5]=8;parents[8]=6
+    elif change=='unknown-pipe':native.input_peer=lambda:None
+    else:native.input_peer=lambda:5
+    expected='callback_input_pipe_owner_unproven' if change.endswith('pipe') else 'foreign_callback_ancestor'
+    with pytest.raises(ValueError,match=expected):native.current(binding,callback_pid=7)
+
+
 @pytest.mark.parametrize('change',['birth','foreign-user','dead','reparent','foreign-shell','parent-reuse'],
     ids=['birth','foreign-user','dead','reparent','foreign-shell','parent-reuse'])
 def test_forged_or_changed_live_identity_refuses(tmp_path,change):

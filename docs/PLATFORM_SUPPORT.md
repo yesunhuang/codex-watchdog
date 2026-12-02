@@ -11,7 +11,7 @@ and launcher capability.
 
 | Execution mode | Current level | What is verified | What remains |
 | --- | --- | --- | --- |
-| Google Antigravity official VS Code extension, Windows | **Opt-in observer candidate; native acceptance pending** | Bounded callback/transcript checks and notification-only source tests | Actual authenticated callback and mapped delivery acceptance; replies, approvals and idle external wake unavailable; no headless-worker integration |
+| Google Antigravity official VS Code extension, Windows | **Opt-in observer** | Authenticated callback and bounded normal no-tool span; existing notification routes with at-most-once claims | Replies, approvals and idle external wake unavailable; no headless-worker integration; see the [observer guide](antigravity-observer.md) |
 | Windows x64 local desktop | **Full E2E verified; stable reference** | Native hooks, exact live workspace/thread ownership, 30-second Stop continuation, queue wake, Git observation, Slack/SMTP, Slack reply relay, Remote-SSH adapters, packaged one-click startup, previous-release upgrade, and embedded icon | Continue regression dogfood for every release |
 | Linux Remote-SSH execution target | **Native-probe and real remote path verified** | Compact remote state/thread/Git/queue logic and notification/relay paths on a real Linux target | More host distributions and reconnect patterns |
 | Linux explicit same-thread source owner | **Native E2E verified on Ubuntu ARM64** | Exact operator binding, trusted Stop, actual client detach, same-thread queue/restart/context, idle release, and VS Code reattachment | Automatic Linux desktop discovery remains separate |

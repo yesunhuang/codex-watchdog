@@ -40,10 +40,10 @@ VS Code Codex sessions. It connects people, agents, machines, and communication
 surfaces without asking a team to move into another agent platform, runtime,
 dashboard, database, scheduler, or mandatory central manager.
 
-The v3.0.0 candidate adds an opt-in Windows observer for Google's official
+Version 3 adds an opt-in Windows observer for Google's official
 Antigravity VS Code extension. It observes bounded completed turns and uses
 existing notification routes. Original-extension replies and idle external wake
-remain unavailable; native acceptance is still pending. See the
+remain unavailable. See the
 [observer guide](docs/antigravity-observer.md). Existing Codex profiles and
 provider authorization are reused. A separate headless CLI worker is outside
 this product capability.
