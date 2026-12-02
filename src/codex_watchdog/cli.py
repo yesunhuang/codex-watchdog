@@ -77,6 +77,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    ag_bind = commands.add_parser('antigravity-observe-bind',
+        help='opt in one exact original Windows Antigravity conversation to observation only')
+    ag_bind.add_argument('--workspace', type=_path, required=True)
+    ag_bind.add_argument('--conversation', required=True)
+    ag_bind.add_argument('--window', type=int, required=True)
+    ag_bind.add_argument('--renderer-pid', type=int, required=True)
+    ag_bind.add_argument('--extension-host-pid', type=int, required=True)
+    ag_bind.add_argument('--backend-pid', type=int, required=True)
+    ag_hook = commands.add_parser('antigravity-hook', help='authenticate one original-extension callback; no native control')
+    ag_hook.add_argument('--binding', type=_path, required=True)
+    for name in ('antigravity-notify-once', 'antigravity-observer-run', 'antigravity-observer-status'):
+        ag = commands.add_parser(name, help='original-extension observation/notification only; replies unavailable')
+        ag.add_argument('--binding', type=_path, required=name != 'antigravity-observer-status')
+        if name == 'antigravity-observer-run':
+            ag.add_argument('--poll-seconds', type=float, default=2.0)
+
     messaging = commands.add_parser("setup-messaging", help="pair messaging in a terminal; preserve existing settings")
     messaging.add_argument("--check", action="store_true", help="report configuration evidence without prompting or changing state")
     messaging.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
@@ -321,6 +337,9 @@ def _prompt(message: Optional[str], prompt_file: Optional[Path]) -> str:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command.startswith('antigravity-'):
+        from .antigravity_commands import run
+        return run(args)
     if args.command == "notification-retention-prepare":
         from .notification_cutover import prepare_notification_cutover
         import sqlite3

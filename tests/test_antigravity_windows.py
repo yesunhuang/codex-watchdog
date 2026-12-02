@@ -1,0 +1,81 @@
+from dataclasses import replace
+import copy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from codex_watchdog.antigravity_windows import WindowsCallbackReader
+from codex_watchdog.windows_vscode_discovery import WindowsProcessIdentity
+
+
+def fixture_reader(tmp_path):
+    code=tmp_path/'Code.exe';code.write_bytes(b'synthetic editor, not executed')
+    agy=tmp_path/'agy.exe';agy.write_bytes(b'synthetic backend, not executed')
+    images={1:code,2:code,3:code,4:agy,5:tmp_path/'python.exe',6:tmp_path/'cmd.exe'}
+    births={1:10,2:20,3:30,4:40,5:60,6:50}
+    parent={1:0,2:1,3:1,4:3,5:6,6:4}
+    identities={p:WindowsProcessIdentity(p,births[p],str(image),
+        ('agy --hub --app_data_dir=antigravity --add-dir='+str(tmp_path)) if p==4 else 'code',True,True)
+        for p,image in images.items()}
+    class Reader:
+        def entries(self,limit):return tuple(SimpleNamespace(pid=p,parent_pid=n) for p,n in parent.items())
+        def identity(self,pid):return identities.get(pid)
+    class Windows:
+        def read(self,hwnd):return 1,'Workspace - Visual Studio Code'
+    native=WindowsCallbackReader(reader=Reader(),windows=Windows(),parse_argv=lambda c:c.split())
+    status='  0 100 2 window [4] (Workspace - Visual Studio Code)\n 0 100 3 extension-host [4]\n'
+    binding=native.bind(hwnd=77,renderer_pid=2,host_pid=3,backend_pid=4,workspace=tmp_path,
+        status=status,verify_signature=lambda *args:None)
+    return native,binding,identities,parent,status
+
+
+def test_current_real_tree_roles_and_callback_ancestry_are_separate_from_writer_lock(tmp_path):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    proof=native.current(binding,callback_pid=5)
+    assert proof['callback_authenticated'] is True
+    assert proof['native_writer_exclusive'] is False and proof['native_control'] is False
+
+
+@pytest.mark.parametrize('change',['birth','foreign-user','dead','reparent','foreign-shell','parent-reuse'],
+    ids=['birth','foreign-user','dead','reparent','foreign-shell','parent-reuse'])
+def test_forged_or_changed_live_identity_refuses(tmp_path,change):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    if change=='birth':identities[4]=replace(identities[4],birth=41)
+    elif change=='foreign-user':identities[6]=replace(identities[6],same_user=False)
+    elif change=='dead':identities[4]=replace(identities[4],alive=False)
+    elif change=='reparent':parent[4]=1
+    elif change=='foreign-shell':identities[6]=replace(identities[6],image='powershell.exe')
+    elif change=='parent-reuse':identities[6]=replace(identities[6],birth=1000)
+    with pytest.raises(ValueError):native.current(binding,callback_pid=5)
+
+
+def test_unrelated_actual_process_and_changed_image_refuse(tmp_path):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    parent[5]=1
+    with pytest.raises(ValueError):native.current(binding,callback_pid=5)
+
+
+@pytest.mark.parametrize('change',['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'],
+    ids=['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'])
+def test_malformed_nested_binding_cannot_remove_authentication_checks(tmp_path,change):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    binding=copy.deepcopy(binding)
+    if change=='empty-images':binding['images']={}
+    elif change=='missing-image':binding['images'].pop(next(iter(binding['images'])))
+    elif change=='missing-role':binding['processes'].pop('host')
+    elif change=='extra-role':binding['processes']['unexpected']=binding['processes']['main']
+    elif change=='bool-birth':binding['processes']['backend']['birth']=True
+    else:next(iter(binding['images'].values()))['unexpected']=True
+    with pytest.raises(ValueError):native.current(binding,callback_pid=5)
+    parent[5]=6
+    (tmp_path/'agy.exe').write_bytes(b'changed generation')
+    with pytest.raises(ValueError):native.current(binding,callback_pid=5)
+
+
+@pytest.mark.parametrize('extra',[' 0 100 2 window [5] (Workspace - Visual Studio Code)\n',
+    ' 0 100 8 extension-host [4]\n'],ids=['ambiguous-window','ambiguous-host'])
+def test_ambiguous_current_editor_status_refuses(tmp_path,extra):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    with pytest.raises(ValueError):native.bind(hwnd=77,renderer_pid=2,host_pid=3,backend_pid=4,
+        workspace=tmp_path,status=status+extra,verify_signature=lambda *args:None)
