@@ -115,6 +115,14 @@ def test_claim_collision_does_not_retarget(queue):
         HeadlessQueue(queue.path, other).take()
 
 
+def test_missing_queue_status_never_creates_a_database(tmp_path):
+    path=tmp_path/'missing.sqlite'
+    value=HeadlessQueue(path,target())
+    with pytest.raises(sqlite3.OperationalError):
+        value.summary()
+    assert not path.exists()
+
+
 def test_ticket_round_trip_preserves_adapter_kind_generation(tmp_path):
     store = SlackThreadStore(tmp_path)
     value = target()

@@ -34,7 +34,7 @@ class HeadlessQueue:
 
     @contextmanager
     def transaction(self):
-        db = sqlite3.connect(str(self.path), timeout=0.1)
+        db = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=0.1)
         try:
             db.execute('PRAGMA synchronous=FULL')
             db.execute('BEGIN IMMEDIATE')
