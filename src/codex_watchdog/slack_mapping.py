@@ -72,6 +72,8 @@ class SlackThreadStore:
                             retention_fence=getattr(retention, "fence", None))
 
     def record_thread(self, channel_id, thread_ts, target, event_fingerprint, *, created_at=None):
+        if target.agent_kind == 'google_antigravity_vscode':
+            raise ValueError('original_gui_observer_has_no_reply_ticket')
         key = self.thread_key(channel_id, thread_ts)
         if not isinstance(event_fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", event_fingerprint) is None:
             raise ValueError("notification event fingerprint is invalid")
@@ -109,6 +111,12 @@ class SlackThreadStore:
                     for entry in journal.mappings(db, thread_ids=thread_ids, active=True)]
 
     def cache_mappings(self, entries, target):
+        if target.agent_kind != 'codex':
+            raise ValueError('codex_projection_cannot_import_adapter_target')
+        for entry in entries:
+            supplied = entry.get('target') if isinstance(entry, dict) else None
+            if supplied is not None and SlackRelayTarget.from_dict(supplied) != target:
+                raise ValueError('cached_mapping_target_mismatch')
         for entry in entries:
             if isinstance(entry, dict) and entry.get("provider") in ("lark", "onebot"):
                 continue

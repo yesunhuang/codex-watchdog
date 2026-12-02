@@ -59,21 +59,29 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
             poller.start()  # Keep existing listener ownership, fairness and 429 backoff.
         # The native worker does not block Git observation or provider fairness.
         def work():
+            last = None
             while not backend.stop.is_set():
                 try:
                     result = backend.work_once(notifier)
-                    if result.get('status') != 'idle':
+                    if result.get('status') != 'idle' and result != last:
                         print(json.dumps(result, sort_keys=True), flush=True)
+                    last = result
                 except Exception as error:
-                    print(json.dumps(dict(status='headless_action_refused', error_type=type(error).__name__)), flush=True)
+                    result = dict(status='headless_action_refused', error_type=type(error).__name__)
+                    if result != last:
+                        print(json.dumps(result), flush=True)
+                    last = result
                 if once:
                     break
                 backend.stop.wait(0.25)
 
         thread = threading.Thread(target=work, name='agy-native-fifo')
         thread.start()
+        last_observation = {}
         try:
             while True:
+                if not thread.is_alive() and not once:
+                    raise AgentUnavailable('headless_native_consumer_unavailable')
                 stop_request = backend.directory / 'stop-request.json'
                 if stop_request.exists():
                     from .antigravity_hook import read_json
@@ -84,10 +92,14 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
                 actions = (lambda: lifecycle(backend, notifier), backend.observe_git)
                 if once:
                     actions += (poller.poll_once,)
-                for action in actions:
+                for number, action in enumerate(actions):
                     try:
                         result = action()
-                        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+                        visible = (number != 0 or result.get('activated') or result.get('dormant')
+                                   or result.get('notifications'))
+                        if visible and result != last_observation.get(number):
+                            print(json.dumps(result, sort_keys=True, default=str), flush=True)
+                        last_observation[number] = result
                     except Exception as error:
                         print(json.dumps(dict(status='headless_observation_refused', error_type=type(error).__name__)), flush=True)
                 InstructionStore._atomic_json(backend.directory / 'current-session.json',
@@ -135,7 +147,7 @@ def run(args):
             elif args.command == 'agy-headless-stop':
                 from .antigravity_hook import read_json
                 owner = read_json(backend.directory / 'owner.json', 8192)
-                backend.available(backend.target)
+                backend.available(backend.target, for_admission=False)
                 InstructionStore._atomic_json(backend.directory / 'stop-request.json',
                     dict(schema_version=1, target=backend.target.to_dict(), worker_epoch=owner['worker_epoch']))
                 result = dict(status='stop_requested', target=backend.target.to_dict())

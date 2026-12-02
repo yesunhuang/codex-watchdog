@@ -1,0 +1,74 @@
+# Antigravity headless relay — development preview
+
+This describes unreleased source. The public v3.0.0 packages support original
+Windows VS Code Antigravity observation and outbound notifications only.
+
+The opt-in `agy-headless` backend owns a **separate official Antigravity CLI
+conversation**. It accepts authorized Slack replies and newly observed upstream
+Git changes, executes one turn at a time, and sends a completed result to Slack.
+It does not attach to or wake an original VS Code conversation.
+
+The initial permission tier is **inline text only**: no file reads, repository
+edits, shell commands, browser actions, MCP or paid-credit overages. Git wakes
+explain verified branch/tip metadata. WatchDog observes Git without modifying it.
+A future coding tier requires separate native tool/sandbox acceptance.
+
+## Explicit setup
+
+Use an already authenticated official `agy` installation with access to the exact
+`gemini-4-neon-high` model and an existing Slack polling configuration. Setup does
+not log in, create provider grants, change billing, or copy credentials. Review the
+installed executable/signature/version, effective customizations and tool policy
+before pinning them. A configuration hash alone is not that review.
+
+Choose a new private runtime, an explicitly authorized workspace, and a separate
+empty private directory outside any repository or inherited workspace hooks. The
+last directory provides the CLI's inline-only context boundary.
+
+```text
+codex-watchdog agy-headless-config-status
+codex-watchdog --runtime <new-runtime> agy-headless-init --workspace <workspace> --inline-cwd <empty-directory> --executable <official-agy> --sha256 <reviewed-executable-hash> --configuration-sha256 <reviewed-configuration-hash>
+codex-watchdog --runtime <new-runtime> agy-headless-run
+```
+
+Initialization makes one controlled native call to establish the exact new
+conversation. An unresolved first-call claim is retained and is never retried
+automatically. Running starts an independent current-user worker; closing its
+terminal requires the operating system's normal detached process/service setup.
+There is no accepted reboot, pre-login or original-editor persistence guarantee.
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-status
+codex-watchdog --runtime <runtime> agy-headless-activate
+codex-watchdog --runtime <runtime> agy-headless-stop
+```
+
+`activate` records explicit user activity and permits a fresh Hello after
+dormancy. Polling and restarting do not renew old reply tickets. `stop` requests
+graceful shutdown of the current exact worker epoch.
+
+## Delivery boundaries
+
+Reply only under a current headless notification. Existing human allowlists and
+per-session bot grants still apply; no Codex delegate or bot grant is imported
+into the separate runtime. The backend keeps the existing last-four active
+tickets per provider/session, one-shot closure and absolute 72-hour expiry.
+An ACK means durable admission to the FIFO, not model completion.
+
+A native attempt is durably claimed before execution. Failed, timed-out or
+crash-left attempts remain terminal. Later independent inputs can progress when
+the actual owner is available. The queue is bounded; one unclaimed Git slot
+coalesces newer tips while retaining its position. Claimed work is never replaced.
+The exact CLI presence resource is checked without creating or modifying it.
+
+The worker validates the exact conversation, executable/configuration pins,
+current OS owner/process generation, model and permission evidence. Invalid or
+tool-bearing results do not become completion notifications or new tickets.
+Completed results are bounded/redacted and notified once. Optional
+`--diagnostic-capture` retains bounded native streams in this private runtime for
+acceptance; those files must never be included in public artifacts.
+
+This preview has not completed release acceptance. Actual Slack/Git E2Es,
+negative ownership/permission/crash/history coverage, all-platform packaging,
+previous-public upgrade/privacy/icon checks and controlled deployment precede a
+new immutable v3.x release. Existing v3.0.0 assets and installations are unchanged.

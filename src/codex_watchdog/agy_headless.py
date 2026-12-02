@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import uuid
 
 from .agent_dispatch import AgentUnavailable
+from .agent_runtime import MARKER, require_runtime_kind
 from .agy_native import AgyNative, MODEL, POLICY, process_identity, sha
 from .agy_queue import HeadlessQueue, encoded
 from .antigravity_hook import read_json, safe_path
@@ -94,6 +95,7 @@ def initialize(runtime, workspace, native, *, version):
                    conversation_id=target.thread_id, original_gui_attach=False)
     write_new(directory / 'binding.json', binding)
     HeadlessQueue(directory / 'queue.sqlite3', target).initialize()
+    write_new(runtime / MARKER, dict(schema_version=1, agent_kind=KIND, target=target.to_dict()))
     return binding
 
 
@@ -114,6 +116,9 @@ class HeadlessBackend:
         self.binding_path = self.directory / 'binding.json'
         self.binding = read_json(self.binding_path, 32768)
         self.target = RelayTarget.from_dict(self.binding['target'])
+        marker = require_runtime_kind(self.runtime, KIND)
+        if marker.get('target') != self.target.to_dict():
+            raise AgentUnavailable('headless_runtime_marker_target_changed')
         if (self.binding.get('schema_version') != 1 or self.target.agent_kind != KIND
                 or self.binding.get('agent_kind') != KIND
                 or self.binding.get('generation') != self.target.owner_generation
@@ -133,6 +138,8 @@ class HeadlessBackend:
         self.diagnostic_capture = False
 
     def _check_paths(self):
+        if require_runtime_kind(self.runtime, KIND).get('target') != self.target.to_dict():
+            raise AgentUnavailable('headless_runtime_marker_target_changed')
         for path in (self.runtime, self.directory, self.binding_path, self.queue.path,
                      Path(self.binding['workspace'])):
             safe_path(path)
@@ -151,7 +158,7 @@ class HeadlessBackend:
         except (AgentUnavailable, OSError, ValueError):
             return False
 
-    def available(self, target):
+    def available(self, target, *, for_admission=True):
         self._check_paths()
         if target != self.target:
             raise AgentUnavailable('headless_target_generation_changed')
@@ -167,8 +174,14 @@ class HeadlessBackend:
                 raise AgentUnavailable('headless_worker_lock_unheld')
         except StoreBusyError:
             pass
-        if not self.queue.capacity():
-            raise AgentUnavailable('headless_fifo_full')
+        if for_admission:
+            self.native.preflight()
+            if not self._current_child_busy():
+                from .agy_presence import busy
+                if busy(target.thread_id):
+                    raise AgentUnavailable('headless_native_conversation_already_open')
+            if not self.queue.capacity():
+                raise AgentUnavailable('headless_fifo_full')
         return owner
 
     @contextmanager
@@ -214,6 +227,9 @@ class HeadlessBackend:
         self._check_paths()
         if self._current_child_busy():
             return dict(status='native_child_still_live')  # No signal or old-input replay.
+        from .agy_presence import busy
+        if busy(self.target.thread_id):
+            return dict(status='native_conversation_still_open')
         self.native.preflight()
         with FileLock(self.directory / 'admission.lock'):
             work = self.queue.take()
@@ -221,7 +237,7 @@ class HeadlessBackend:
             return dict(status='idle')
         self.busy = True
         try:
-            if time.time() - work['admitted'] >= 72 * 3600:
+            if not 0 <= time.time() - work['admitted'] < 72 * 3600:
                 raise AgentUnavailable('headless_source_expired')
             prefix = ('WatchDog headless text-only input. Do not use tools, read local files, '
                       'modify repositories or execute commands. Answer using only this text.\n\n')

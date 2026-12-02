@@ -23,6 +23,10 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'process_identity', lambda pid: dict(pid=pid, birth='fixture-birth'))
     monkeypatch.setattr(module, 'private_path', lambda path: True)
     monkeypatch.setattr(module, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))
+    from codex_watchdog import antigravity_hook
+    monkeypatch.setattr(antigravity_hook, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))
+    from codex_watchdog import agy_presence
+    monkeypatch.setattr(agy_presence, 'busy', lambda session: False)
     session = str(uuid.uuid4())
     workspace = tmp_path / 'workspace'
     workspace.mkdir()
@@ -118,3 +122,14 @@ def test_binding_or_acl_change_fails_current_action(backend):
 def test_bootstrap_claim_left_by_crash_never_recreates_conversation(backend):
     with pytest.raises(AgentUnavailable, match='new_private_runtime'):
         initialize(backend.runtime, Path(backend.binding['workspace']), backend.native, version='fixture')
+
+
+@pytest.mark.parametrize('command', ['run', 'submit', 'workspace-add', 'antigravity-hook'])
+def test_codex_cli_cannot_enter_headless_authority_runtime(backend, command, capsys):
+    from codex_watchdog.cli import main
+    extra = dict(run=['--once'], submit=['--id','blocked','--message','blocked','--thread',backend.target.thread_id],
+                 **{'workspace-add':['--workspace','blocked','--repo',backend.binding['workspace'],'--thread',backend.target.thread_id],
+                    'antigravity-hook':['--binding',str(backend.binding_path)]})
+    code = main(['--runtime',str(backend.runtime),command]+extra[command])
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)['reason'] == 'runtime_agent_kind_mismatch'

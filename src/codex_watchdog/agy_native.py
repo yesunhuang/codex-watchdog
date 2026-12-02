@@ -32,6 +32,28 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def executable_hash(path):
+    before = path.stat()
+    if not path.is_file() or not 0 < before.st_size <= 300000000:
+        raise AgentUnavailable('headless_executable_budget')
+    hasher = hashlib.sha256()
+    total = 0
+    with path.open('rb') as stream:
+        while True:
+            block = stream.read(1048576)
+            if not block:
+                break
+            total += len(block)
+            if total > before.st_size:
+                raise AgentUnavailable('headless_executable_changed')
+            hasher.update(block)
+    after = path.stat()
+    if (total != before.st_size or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+        raise AgentUnavailable('headless_executable_changed')
+    return hasher.hexdigest()
+
+
 def process_identity(pid):
     if os.name == 'nt':
         from .windows_vscode_discovery import Win32ProcessReader
@@ -146,8 +168,7 @@ class AgyNative:
         self.timeout = timeout
 
     def preflight(self):
-        if (not self.executable.is_file() or self.executable.stat().st_size > 300000000
-                or sha(self.executable.read_bytes()) != self.executable_sha256
+        if (executable_hash(self.executable) != self.executable_sha256
                 or customization_snapshot() != self.configuration_sha256
                 or not self.cwd.is_dir() or not private_path(self.cwd)):
             raise AgentUnavailable('headless_executable_configuration_or_cwd_changed')
@@ -161,6 +182,10 @@ class AgyNative:
 
     def run(self, prompt, *, session=None, before_feed, capture_sink=None):
         self.preflight()
+        if session is not None:
+            from .agy_presence import busy
+            if busy(session):
+                raise AgentUnavailable('headless_native_conversation_already_open')
         if not isinstance(prompt, str) or not 0 < len(prompt.encode('utf8')) <= 32768:
             raise ValueError('headless_prompt_budget')
         argv = [str(self.executable), '--model', MODEL, '--input-format', 'stream-json',

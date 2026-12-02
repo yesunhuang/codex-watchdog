@@ -48,6 +48,25 @@ def test_original_gui_never_advertises_execution():
                           relay_target=target('google_antigravity_vscode'))
 
 
+def test_original_gui_cannot_create_provider_ticket(tmp_path):
+    store = SlackThreadStore(tmp_path)
+    with pytest.raises(ValueError, match='no_reply_ticket'):
+        store.record_thread('C12345678', '1796250000.000001',
+                            target('google_antigravity_vscode'), 'f'*64)
+
+
+def test_projection_cache_refuses_same_uuid_cross_kind_and_generation(tmp_path):
+    value = target()
+    codex = RelayTarget(value.workspace_id, value.thread_id, 'process_local')
+    entry = dict(channel_id='C12345678', thread_ts='1796250000.000001',
+                 event_fingerprint='f'*64, target=value.to_dict())
+    store = SlackThreadStore(tmp_path)
+    with pytest.raises(ValueError, match='target_mismatch'):
+        store.cache_mappings([entry], codex)
+    with pytest.raises(ValueError, match='cannot_import'):
+        store.cache_mappings([entry], value)
+
+
 def test_native_attempt_is_terminal_after_restart_and_later_work_progresses(queue):
     queue.enqueue('one', 'one', 'slack_reply')
     claimed = queue.take()

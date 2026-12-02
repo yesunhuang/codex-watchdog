@@ -353,6 +353,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command.startswith('agy-headless-'):
         from .agy_commands import run
         return run(args)
+    from .agent_runtime import require_runtime_kind
+    try:
+        require_runtime_kind(args.runtime, 'codex')
+    except (OSError, ValueError) as error:
+        print(json.dumps(dict(status='refused', reason='runtime_agent_kind_mismatch')))
+        return 1
     if args.command.startswith('antigravity-'):
         from .antigravity_commands import run
         return run(args)

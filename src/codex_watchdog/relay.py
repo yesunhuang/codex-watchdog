@@ -126,7 +126,8 @@ class RelayTarget:
         if self.agent_kind == "codex":
             if self.owner_generation is not None:
                 raise ValueError("legacy Codex target cannot contain adapter generation")
-        elif (_canonical_uuid(self.owner_generation) is None
+        elif (_canonical_uuid(self.owner_generation) != self.owner_generation
+              or self.owner_generation is None or _canonical_uuid(self.thread_id) != self.thread_id
               or self.execution_locality != "process_local"):
             raise ValueError("relay adapter requires exact local owner generation")
         if not isinstance(self.workspace_id, str) or not self.workspace_id.strip():
