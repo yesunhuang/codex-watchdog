@@ -29,18 +29,14 @@ def test_idle_presence_probe_never_fills_or_modifies_file(presence):
 def test_held_native_resource_is_busy_without_modifying_it(presence):
     before = presence.stat()
     if os.name == 'nt':
-        import ctypes
-        from ctypes import wintypes as w
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.CreateFileW.argtypes = (w.LPCWSTR,w.DWORD,w.DWORD,ctypes.c_void_p,w.DWORD,w.DWORD,w.HANDLE)
-        kernel.CreateFileW.restype = w.HANDLE
-        kernel.CloseHandle.argtypes = (w.HANDLE,)
-        handle = kernel.CreateFileW(str(presence),0x80000000,7,None,3,0,None)
-        assert handle != ctypes.c_void_p(-1).value
-        try:
-            assert agy_presence.busy('fixture') is True
-        finally:
-            kernel.CloseHandle(handle)
+        import msvcrt
+        with presence.open('r+b') as stream:
+            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+            try:
+                assert agy_presence.busy('fixture') is True
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
     else:
         import fcntl
         with presence.open('rb') as stream:

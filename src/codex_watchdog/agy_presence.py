@@ -28,14 +28,28 @@ def _windows_busy(path):
                                   w.DWORD, w.DWORD, w.HANDLE)
     kernel.CreateFileW.restype = w.HANDLE
     kernel.CloseHandle.argtypes = (w.HANDLE,)
-    # Read-only access, OPEN_EXISTING, no sharing; never modify the vendor file.
-    handle = kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x00200000, None)
-    if handle != ctypes.c_void_p(-1).value:
-        kernel.CloseHandle(handle)
+    class Overlapped(ctypes.Structure):
+        _fields_ = [('Internal',ctypes.c_size_t),('InternalHigh',ctypes.c_size_t),
+                    ('Offset',w.DWORD),('OffsetHigh',w.DWORD),('hEvent',w.HANDLE)]
+    kernel.LockFileEx.argtypes = (w.HANDLE,w.DWORD,w.DWORD,w.DWORD,w.DWORD,ctypes.POINTER(Overlapped))
+    kernel.UnlockFileEx.argtypes = (w.HANDLE,w.DWORD,w.DWORD,w.DWORD,ctypes.POINTER(Overlapped))
+    # Read-only OPEN_EXISTING. Inspect the native byte lock, not just an opener.
+    handle = kernel.CreateFileW(str(path),0x80000000,7,None,3,0x00200000,None)
+    if handle == ctypes.c_void_p(-1).value:
+        if ctypes.get_last_error() in (32,33):
+            return True
+        raise AgentUnavailable('headless_presence_inspection_unavailable')
+    try:
+        overlap = Overlapped()
+        if not kernel.LockFileEx(handle,3,0,1,0,ctypes.byref(overlap)):
+            if ctypes.get_last_error() in (32,33):
+                return True
+            raise AgentUnavailable('headless_presence_inspection_unavailable')
+        if not kernel.UnlockFileEx(handle,0,1,0,ctypes.byref(overlap)):
+            raise AgentUnavailable('headless_presence_inspection_unavailable')
         return False
-    if ctypes.get_last_error() in (32, 33):
-        return True
-    raise AgentUnavailable('headless_presence_inspection_unavailable')
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def busy(session):
