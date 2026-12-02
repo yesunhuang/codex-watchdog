@@ -146,6 +146,9 @@ def main():
         response = json.loads(run(installed, "--runtime", runtime, "hook", "--grace-seconds", "30",
                                   input_text=payload))
         assert response["decision"] == "block"
+        pending = list((runtime / "inflight").glob("*.json"))
+        assert len(pending) == 1 and json.loads(pending[0].read_text())["state"] == "return_intent"
+        assert not list((runtime / "consumed").glob("*.json")), "intent consumed before continuation ACK"
         # A returned intent remains inflight until the native continuation ACK.
         # Supply that receipt only in this explicit package protocol fixture.
         continued = {**json.loads(payload), "stop_hook_active": True}
@@ -153,6 +156,7 @@ def main():
                               input_text=json.dumps(continued))) == {}
         consumed = list((runtime / "consumed").glob("*.json"))
         assert len(consumed) == 1
+        assert not list((runtime / "inflight").glob("*.json"))
         protected[consumed[0]] = consumed[0].read_bytes()
         before = {str(p.relative_to(root)): digest(p) for p in protected}
         candidate = package / "codex-watchdog"
