@@ -225,6 +225,8 @@ class HeadlessBackend:
         if self.worker is None or self.worker['process'] != process_identity(os.getpid()):
             raise AgentUnavailable('headless_worker_not_owned')
         self._check_paths()
+        if not self.queue.has_pending():
+            return dict(status='idle')  # No binary hashing/native inspection on idle ticks.
         if self._current_child_busy():
             return dict(status='native_child_still_live')  # No signal or old-input replay.
         from .agy_presence import busy

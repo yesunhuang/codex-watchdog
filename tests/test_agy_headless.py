@@ -48,6 +48,14 @@ def test_dead_worker_never_consumes_provider_ticket(backend):
             pytest.fail('no live worker')
 
 
+def test_idle_tick_does_not_hash_the_cli_or_inspect_native_presence(backend, monkeypatch):
+    backend.native.preflight = lambda: pytest.fail('idle ticks must not read the executable')
+    from codex_watchdog import agy_presence
+    monkeypatch.setattr(agy_presence, 'busy', lambda session: pytest.fail('idle native probe'))
+    with backend.own_worker():
+        assert backend.work_once(SimpleNamespace()) == dict(status='idle')
+
+
 def test_forged_live_json_without_lifetime_lock_is_unavailable(backend):
     owner = dict(schema_version=1, target=backend.target.to_dict(), owner=module.owner_identity(),
                  process=module.process_identity(os.getpid()), state='running')
