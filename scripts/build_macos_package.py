@@ -30,6 +30,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
+        raise SystemExit("A canonical Git source commit is required for package provenance.")
     name = "codex-watchdog-v" + version + "-macos-arm64-preview"
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -109,6 +112,7 @@ def main() -> None:
              for p in package.rglob("*") if p.is_file()}
     (package / "package-manifest.json").write_text(json.dumps({
         "schema_version": 1, "version": version, "platform": "macos", "architecture": "arm64",
+        "source_commit": commit,
         "signing": "ad_hoc_developer_preview", "files": files,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as target:

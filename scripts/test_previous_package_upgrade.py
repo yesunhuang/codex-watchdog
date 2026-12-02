@@ -146,6 +146,11 @@ def main():
         response = json.loads(run(installed, "--runtime", runtime, "hook", "--grace-seconds", "30",
                                   input_text=payload))
         assert response["decision"] == "block"
+        # A returned intent remains inflight until the native continuation ACK.
+        # Supply that receipt only in this explicit package protocol fixture.
+        continued = {**json.loads(payload), "stop_hook_active": True}
+        assert json.loads(run(installed, "--runtime", runtime, "hook", "--grace-seconds", "30",
+                              input_text=json.dumps(continued))) == {}
         consumed = list((runtime / "consumed").glob("*.json"))
         assert len(consumed) == 1
         protected[consumed[0]] = consumed[0].read_bytes()
