@@ -105,7 +105,10 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         for row in rows[1:-1]:
             step = row['step_update']
             if (step.get('conversation_id') != session
-                    or step.get('step_type') not in ('user_input', 'agent_response', 'checkpoint')
+                    or step.get('step_type') not in ('user_input', 'agent_response', 'checkpoint', 'system_message')
+                    or step.get('state') not in ('ACTIVE', 'DONE')
+                    or type(step.get('step_index')) is not int or step['step_index'] < 0
+                    or step.get('step_type') == 'system_message' and step.get('state') != 'DONE'
                     or step.get('error') or step.get('tool_info') or step.get('subagent_info')):
                 raise ValueError()
         responses = [row['step_update'] for row in rows[1:-1]

@@ -80,3 +80,23 @@ def test_native_print_timeout_diagnostic_overrides_exit_zero_success():
 
 def test_cross_conversation_result_never_accepted():
     assert parse(stream(str(uuid.uuid4())), expected_session=str(uuid.uuid4()))['outcome'] == 'uncertain'
+
+
+def test_native_resume_system_message_and_chunked_response():
+    # CLI1.5.22 actual capture: resume emits a non-tool system_message between
+    # this input and the new response. Historical claimed turns are not replayed.
+    session = str(uuid.uuid4())
+    rows = stream(session)
+    rows[1]['step_update']['step_index'] = 11
+    rows[2]['step_update']['step_index'] = 13
+    rows.insert(2, dict(event='step_update', step_update=dict(conversation_id=session,
+        step_index=12, step_type='system_message', state='DONE', duration_seconds=0)))
+    chunk = copy.deepcopy(rows[3])
+    chunk['step_update'].update(state='ACTIVE', text_delta='an')
+    rows.insert(3, chunk)
+    result = parse(rows, expected_session=session)
+    assert result['outcome'] == 'completed'
+    assert result['native_user_step_index'] == 11
+    assert result['native_response_step_index'] == 13
+    rows[2]['step_update']['tool_info'] = dict(name='run_command')
+    assert parse(rows, expected_session=session)['outcome'] == 'uncertain'
