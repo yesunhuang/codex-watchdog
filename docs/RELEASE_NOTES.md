@@ -1,4 +1,27 @@
-# Codex WatchDog 2.3.14
+# Codex WatchDog 3.0.0 candidate
+
+Add an opt-in Windows observer for one explicitly bound conversation in Google's
+official Antigravity VS Code extension. It authenticates the current window,
+signed process images, process births, callback ancestry and input-pipe server;
+correlates a bounded normal first-pass no-tool transcript span; and reuses the
+existing notification-only path with durable at-most-once claims. It never emits
+an executable reply ticket, approval or continuation. Original-extension idle
+external wake remains unsupported. Native callback and real notification
+acceptance are required before publication; the candidate is not yet released.
+
+The original-extension observer is Windows-only. A separate headless Antigravity
+CLI worker and its background registration are not integrated product features
+in this release. No hook is automatically installed in a real user workspace.
+
+The major version is a naming decision, not a state reset. Existing Codex native
+sessions, compatible profiles, credentials, grants, tickets, consumed UUIDs and
+uncertain notification claims remain preserved. Every shared-source platform is
+rebuilt from the same revision. Package gates use actual public 2.3.14 executables
+before candidate upgrades: Windows x64, macOS ARM64 preview, Linux x64 and ARM64.
+Fresh-install, owner-lock, privacy/security and Windows embedded-icon checks
+remain separate required gates.
+
+# Retained 2.3.14 behavior
 
 Fix a relay race in which a valid reply consumed its one-shot ticket before
 finding that the local native-owner fence was busy. Slack human and authorized
