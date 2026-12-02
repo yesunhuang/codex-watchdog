@@ -136,6 +136,21 @@ def test_bootstrap_claim_left_by_crash_never_recreates_conversation(backend):
         initialize(backend.runtime, Path(backend.binding['workspace']), backend.native, version='fixture')
 
 
+def test_reuse_saved_multi_provider_slack_portion_without_reconfiguration(backend, monkeypatch):
+    from codex_watchdog import messaging_setup
+    from codex_watchdog.agy_commands import services
+    from codex_watchdog.notifications import NotificationConfig
+    saved = NotificationConfig(slack_bot_token='xoxb-fixture', slack_channel_id='C12345678',
+        slack_allowed_user_ids=('U12345678',), slack_reply_mode='poll', interactive_transport='both')
+    monkeypatch.setattr(messaging_setup,'prepare_launch',lambda *args,**kwargs:{})
+    monkeypatch.setattr(NotificationConfig,'from_environment',lambda: saved)
+    notifier, relay, poller = services(backend)
+    assert saved.selected_interactive_transport == 'both'
+    assert notifier.config.selected_interactive_transport == 'slack'
+    assert notifier.config.slack_bot_token == saved.slack_bot_token
+    assert notifier.config.slack_allowed_user_ids == saved.slack_allowed_user_ids
+
+
 @pytest.mark.parametrize('command', ['run', 'submit', 'workspace-add', 'antigravity-hook'])
 def test_codex_cli_cannot_enter_headless_authority_runtime(backend, command, capsys):
     from codex_watchdog.cli import main

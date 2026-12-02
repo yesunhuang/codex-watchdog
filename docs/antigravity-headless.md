@@ -20,6 +20,8 @@ Use an already authenticated official `agy` installation with access to the exac
 not log in, create provider grants, change billing, or copy credentials. Review the
 installed executable/signature/version, effective customizations and tool policy
 before pinning them. A configuration hash alone is not that review.
+If the saved profile selects Slack together with other providers, the worker uses
+its Slack portion without changing the saved selection or other provider state.
 
 Choose a new private runtime, an explicitly authorized workspace, and a separate
 empty private directory outside any repository or inherited workspace hooks. The

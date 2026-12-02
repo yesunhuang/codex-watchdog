@@ -27,8 +27,11 @@ def services(backend):
                                    output=lambda text: print(text, file=sys.stderr)))
     config = NotificationConfig.from_environment()
     if (not config.slack_relay_configured or config.slack_reply_mode != 'poll'
-            or config.selected_interactive_transport != 'slack'):
+            or 'slack' not in config.interactive_providers):
         raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
+    # This adapter implements Slack only. Reuse a saved multi-provider profile's
+    # Slack portion in memory; do not rewrite it or advertise unsupported tickets.
+    config = replace(config, interactive_transport='slack')
     notifier = EnvironmentNotifier(backend.runtime, config)
     relay = SlackReplyRelay.from_notification_config(backend.runtime, config,
         queue_dispatcher=AgentDispatcher(None, backend), remote_ssh_adapter=RemoteSshAdapter())
