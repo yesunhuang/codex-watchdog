@@ -40,7 +40,8 @@ Codex WatchDog 是一层面向**现有** VS Code Codex 会话的轻量协调与�
 runtime、dashboard、数据库、scheduler 或强制性的中央 manager。
 
 v3 新增面向 Google 官方 Antigravity VS Code 扩展的可选 Windows
-观察器，通过现有通知渠道报告有界的已完成轮次。原扩展的回复和空闲外部唤醒仍不支持，
+观察器，通过现有通知渠道报告有界的已完成轮次。这是单向完成通知：Slack 回复和 Git
+变更不能向这个原始 Antigravity 会话派发执行或将其唤醒。原扩展的审批和空闲外部唤醒仍不支持，
 详见[观察器指南](docs/antigravity-observer.md)。现有 Codex
 配置和服务授权继续复用；独立的无界面 CLI worker 不属于此产品能力。
 

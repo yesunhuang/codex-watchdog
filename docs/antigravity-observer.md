@@ -8,9 +8,17 @@ provider settings are unchanged.
 | --- | --- |
 | Observe authenticated callbacks | Current-user, explicitly bound window/renderer/extension-host/backend generations |
 | Correlate completed output | Normal, first-pass, no-tool turns; a complete bounded user/response transcript span |
-| Notify | Existing notification-only provider path, with durable at-most-once claims |
+| Completed output → Slack notification | Existing notification-only provider path, with durable at-most-once claims |
+| Slack human/bot reply → original Antigravity execution | Unavailable; outgoing notifications do not create an executable reply ticket |
+| Git commit/change → original Antigravity wake or queue | Unavailable; the existing Codex Git adapter does not dispatch into Google conversations |
 | Reply ticket, native approval, parked wake, in-loop continuation | Unavailable |
-| Separate official headless CLI worker | A different backend; these bindings never attach to it |
+| Separate official headless CLI worker | Independently owned conversation; not a WatchDog-integrated Slack/Git execution path in v3.0.0 |
+
+This original-extension integration does not provide Codex's incoming Slack relay
+or Git wake capability. Shared notification/provider plumbing does not establish
+a Google native dispatch adapter. A separately operated `agy` CLI can execute or
+continue its own conversation without controlling the original VS Code conversation;
+that success is not acceptance of Slack/Git wake through WatchDog.
 
 ## Explicit binding
 
