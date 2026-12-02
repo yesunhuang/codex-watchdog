@@ -40,6 +40,12 @@ control fabric です。人、Agent、マシン、通信インターフェース
 別の Agent platform、runtime、dashboard、DB、scheduler、あるいは必須の中央 manager への
 移行を要求しません。
 
+v3 は、Google 公式 Antigravity VS Code 拡張向けに、明示的に有効化する
+Windows オブザーバーを追加します。上限のある完了ターンを観測し、既存の通知経路を
+使います。元の拡張への返信とアイドル時の外部 wake は未対応です。
+[ガイド](docs/antigravity-observer.md)を参照してください。既存の Codex
+設定とプロバイダー認可を再利用します。別のヘッドレス CLI worker は対象外です。
+
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、
 SSH は remote machine への接続、VS Code は developer workspace、Codex は conversation と

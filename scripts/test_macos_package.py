@@ -35,6 +35,8 @@ def main() -> None:
     assert sys.platform == "darwin" and platform.machine() == "arm64", "native Apple Silicon required"
     package = args.package.resolve()
     manifest = json.loads((package / "package-manifest.json").read_text())
+    assert manifest["source_commit"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     allowed = {"codex-watchdog", "watchdog-macos.sh", "setup-slack-relay-macos.sh", "LICENSE",
                "Install and Start Codex WatchDog.command",
                "MACOS_PACKAGE.md", "FEISHU_LARK.md", "MESSAGING_SETUP.md", "SETUP.md", "ONEBOT_QQ.md", "ONEBOT_REUSE.md", "SESSION_BINDING.md", "SESSION_ACCESS.md", "NOTIFICATION_RECEIPTS.md", "NOTIFICATION_RETENTION.md", "SESSION_ACTIVITY.md", "PLATFORM_SUPPORT.md", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES/README.md",

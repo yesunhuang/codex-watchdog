@@ -260,6 +260,10 @@ def packaged_cli_arguments(
         return values
     if any(value in ("--help", "-h", "--version") for value in values):
         return values
+    if "antigravity-observer-status" in values:
+        # Capabilities/binding inspection must not create a first-run launcher
+        # profile or consult an unrelated saved Codex runtime.
+        return values
     if "setup-messaging" in values and "--check" in values:
         # This diagnostic only inspects provider configuration. Creating a
         # launcher profile here changes state before the first real launch.

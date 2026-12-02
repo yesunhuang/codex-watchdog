@@ -168,6 +168,27 @@ def test_packaged_messaging_check_does_not_create_a_first_run_profile(tmp_path: 
     assert not (Path(environment["LOCALAPPDATA"]) / "CodexWatchdog").exists()
 
 
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("existing_profile", [False, True])
+def test_observer_status_never_creates_or_reads_unrelated_launcher_profile(
+    tmp_path: Path, bound: bool, existing_profile: bool,
+) -> None:
+    environment = _environment(tmp_path)
+    executable = _package(tmp_path)
+    profile = Path(environment["LOCALAPPDATA"]) / "CodexWatchdog/launcher-profile.json"
+    if existing_profile:
+        profile.parent.mkdir(parents=True)
+        profile.write_bytes(b"unrelated unreadable saved profile; retain")
+    arguments = ("antigravity-observer-status",)
+    if bound:
+        arguments += ("--binding", str(tmp_path / "explicit.binding.json"))
+    assert packaged_cli_arguments(arguments, executable, environment) == arguments
+    if existing_profile:
+        assert profile.read_bytes() == b"unrelated unreadable saved profile; retain"
+    else:
+        assert not profile.parent.exists()
+
+
 def test_unusable_new_runtime_does_not_leave_a_saved_profile(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
     executable = _package(tmp_path)

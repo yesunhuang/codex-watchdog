@@ -110,6 +110,15 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged --help failed."
     }
+    $observerStatus = & $executable antigravity-observer-status | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $observerStatus.status -ne 'capabilities' -or
+        $observerStatus.capabilities.executable_reply_ticket -ne $false -or
+        $observerStatus.capabilities.parked_wake -ne $false) {
+        throw 'Frozen observer status did not report its bounded capability.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'CodexWatchdog/launcher-profile.json')) {
+        throw 'Read-only observer status created a first-run launcher profile.'
+    }
     $runtime = Join-Path $testRoot "runtime"
     $discoveryOutput = & $executable --runtime $runtime --codex-home $env:CODEX_HOME workspace-discover
     if ($LASTEXITCODE -notin @(0, 1)) {
@@ -337,6 +346,7 @@ try {
         previous_version = $PreviousVersion
         python_resolvable = $false
         help = "passed"
+        antigravity_status_read_only = "passed"
         discovery_status = $discovery.status
         doctor_status = $doctor.status
         one_cycle_workspace_count = $once.workspace_count
