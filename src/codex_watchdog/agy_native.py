@@ -32,6 +32,10 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def user_message(prompt):
+    return (json.dumps(dict(event='user', message=dict(content=prompt))) + '\n').encode('utf8')
+
+
 def executable_hash(path):
     before = path.stat()
     if not path.is_file() or not 0 < before.st_size <= 300000000:
@@ -227,7 +231,7 @@ class AgyNative:
             # A crash in the Popen->record gap closes stdin with no submitted turn.
             identity = process_identity(child.pid)
             before_feed(identity)
-            data = (json.dumps(dict(event='user', message=dict(content=prompt))) + '\n').encode('utf8')
+            data = user_message(prompt)
 
             def feed():
                 try:

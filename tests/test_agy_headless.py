@@ -98,6 +98,10 @@ def test_wrong_generation_refused_before_claim(backend):
 def test_post_claim_failure_is_not_replayed_and_independent_turn_progresses(backend):
     calls = []
     def native(prompt, **kwargs):
+        from codex_watchdog.agy_native import user_message, sha
+        claims=list((backend.directory/'native-attempts').glob('*.claim.json'))
+        assert any(json.loads(path.read_text('utf8'))['native_stdin_sha256']==sha(user_message(prompt))
+                   for path in claims)
         calls.append(kwargs['session'])
         return dict(outcome='uncertain', reason='fixture_timeout')
     backend.native.run = native

@@ -16,7 +16,7 @@ import uuid
 
 from .agent_dispatch import AgentUnavailable
 from .agent_runtime import MARKER, require_runtime_kind
-from .agy_native import AgyNative, MODEL, POLICY, process_identity, sha
+from .agy_native import AgyNative, MODEL, POLICY, process_identity, sha, user_message
 from .agy_queue import HeadlessQueue, encoded
 from .antigravity_hook import read_json, safe_path
 from .antigravity_windows import private_path
@@ -27,6 +27,8 @@ from .relay import RelayTarget
 from .storage import FileLock, InstructionStore, StoreBusyError
 
 KIND = 'agy-headless'
+BIND_PROMPT = ('This is the first controlled turn of an explicitly owned WatchDog headless '
+               'text-only session. Do not use tools or read files. Reply exactly: AGY_HEADLESS_BOUND')
 
 
 def write_new(path, value):
@@ -79,11 +81,10 @@ def initialize(runtime, workspace, native, *, version):
                  owner=owner_identity(), workspace=str(workspace), created_at=time.time(),
                  executable=str(native.executable), executable_sha256=native.executable_sha256,
                  cli_version=version, model=MODEL, policy_sha256=sha(encoded(POLICY).encode()),
-                 configuration_sha256=native.configuration_sha256, inline_cwd=str(native.cwd))
+                 configuration_sha256=native.configuration_sha256, inline_cwd=str(native.cwd),
+                 native_stdin_sha256=sha(user_message(BIND_PROMPT)))
     write_new(directory / 'bootstrap.claim.json', claim)
-    prompt = ('This is the first controlled turn of an explicitly owned WatchDog headless '
-              'text-only session. Do not use tools or read files. Reply exactly: AGY_HEADLESS_BOUND')
-    result = native.run(prompt, before_feed=lambda child:
+    result = native.run(BIND_PROMPT, before_feed=lambda child:
         InstructionStore._atomic_json(directory / 'native-child.json', child))
     write_new(directory / 'bootstrap.receipt.json', result)
     if result.get('outcome') != 'completed' or result.get('response', '').strip() != 'AGY_HEADLESS_BOUND':
@@ -238,27 +239,44 @@ class HeadlessBackend:
         if work is None:
             return dict(status='idle')
         self.busy = True
+        stdin_sha256 = None
         try:
             if not 0 <= time.time() - work['admitted'] < 72 * 3600:
                 raise AgentUnavailable('headless_source_expired')
             prefix = ('WatchDog headless text-only input. Do not use tools, read local files, '
                       'modify repositories or execute commands. Answer using only this text.\n\n')
+            native_prompt = prefix + work['prompt']
+            stdin_sha256 = sha(user_message(native_prompt))
+            attempts = self.directory / 'native-attempts'
+            attempts.mkdir(mode=0o700, exist_ok=True)
+            safe_path(attempts)
+            if not private_path(attempts):
+                raise AgentUnavailable('headless_native_attempt_acl')
+            attempt_key = sha(work['input_id'].encode())
+            write_new(attempts / (attempt_key + '.claim.json'),
+                dict(schema_version=1, input_id=work['input_id'], target=self.target.to_dict(),
+                     payload_sha256=work['payload_sha256'], native_stdin_sha256=stdin_sha256,
+                     executable_sha256=self.binding['executable_sha256'], model=MODEL,
+                     policy_sha256=self.binding['policy_sha256'], owner=self.binding['owner'],
+                     worker_epoch=self.worker['worker_epoch'], claimed_at=time.time()))
             def before_feed(child):
                 self._check_paths()
                 if read_json(self.directory / 'owner.json', 8192) != self.worker:
                     raise AgentUnavailable('headless_owner_changed_before_native_input')
                 InstructionStore._atomic_json(self.directory / 'native-child.json', child)
+                write_new(attempts / (attempt_key + '.process.json'), child)
             def capture_sink(capture):
                 directory = self.directory / 'diagnostic-captures'
                 directory.mkdir(mode=0o700, exist_ok=True)
                 write_new(directory / (sha(work['input_id'].encode()) + '.json'), capture)
-            result = self.native.run(prefix + work['prompt'], session=self.target.thread_id, before_feed=before_feed,
+            result = self.native.run(native_prompt, session=self.target.thread_id, before_feed=before_feed,
                                      capture_sink=capture_sink if self.diagnostic_capture else None)
         except Exception as error:
             result = dict(outcome='uncertain', reason=type(error).__name__)
         finally:
             self.busy = False
         result.update(input_id=work['input_id'], payload_sha256=work['payload_sha256'],
+                      native_stdin_sha256=stdin_sha256,
                       target=self.target.to_dict(), worker_epoch=self.worker['worker_epoch'],
                       completed_at=time.time(), automatic_retry=False)
         self.queue.finish(work, result)
