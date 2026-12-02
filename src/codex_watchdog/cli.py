@@ -77,6 +77,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    agy_init = commands.add_parser('agy-headless-init', help='opt in to a NEW separately owned text-only CLI conversation')
+    agy_init.add_argument('--workspace', type=_path, required=True)
+    agy_init.add_argument('--inline-cwd', type=_path, required=True)
+    agy_init.add_argument('--executable', type=_path, required=True)
+    agy_init.add_argument('--sha256', required=True)
+    agy_init.add_argument('--configuration-sha256', required=True)
+    for name in ('agy-headless-status', 'agy-headless-config-status', 'agy-headless-activate', 'agy-headless-run'):
+        agy = commands.add_parser(name, help='separate opt-in headless backend; never attaches to a GUI')
+        if name == 'agy-headless-run':
+            agy.add_argument('--once', action='store_true')
+            agy.add_argument('--poll-seconds', type=float, default=2.0)
+
     ag_bind = commands.add_parser('antigravity-observe-bind',
         help='opt in one exact original Windows Antigravity conversation to observation only')
     ag_bind.add_argument('--workspace', type=_path, required=True)
@@ -337,6 +349,9 @@ def _prompt(message: Optional[str], prompt_file: Optional[Path]) -> str:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command.startswith('agy-headless-'):
+        from .agy_commands import run
+        return run(args)
     if args.command.startswith('antigravity-'):
         from .antigravity_commands import run
         return run(args)
