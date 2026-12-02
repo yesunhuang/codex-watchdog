@@ -131,6 +131,21 @@ def test_binding_or_acl_change_fails_current_action(backend):
         backend._check_paths()
 
 
+@pytest.mark.parametrize('raw', [b'{', b'{"old":"'+b'x'*5000+b'"}', b'{"pid":1e100,"birth":"old"}'])
+def test_corrupt_historical_child_projection_does_not_gate_new_input_or_get_erased(backend, raw):
+    path=backend.directory/'native-child.json'
+    path.write_bytes(raw)
+    def native(prompt, **kwargs):
+        kwargs['before_feed'](dict(pid=123,birth='fixture-new'))
+        return dict(outcome='uncertain',reason='fixture_terminal_result')
+    backend.native.run=native
+    with backend.own_worker():
+        with backend.admission_guard(backend.target):
+            backend.dispatch_target(backend.target,'new','independent input','slack_reply')
+        assert backend.work_once(SimpleNamespace())['outcome']=='uncertain'
+    assert path.read_bytes()==raw
+
+
 def test_bootstrap_claim_left_by_crash_never_recreates_conversation(backend):
     with pytest.raises(AgentUnavailable, match='new_private_runtime'):
         initialize(backend.runtime, Path(backend.binding['workspace']), backend.native, version='fixture')

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import threading
 import time
 from types import SimpleNamespace
@@ -137,6 +138,7 @@ class HeadlessBackend:
         self.stop = threading.Event()
         self.busy = False
         self.diagnostic_capture = False
+        self.child_projection_writable = True
 
     def _check_paths(self):
         if require_runtime_kind(self.runtime, KIND).get('target') != self.target.to_dict():
@@ -150,13 +152,24 @@ class HeadlessBackend:
             raise AgentUnavailable('headless_binding_changed')
 
     def _current_child_busy(self):
-        path = self.directory / 'native-child.json'
+        path = safe_path(self.directory / 'native-child.json')
         if not path.exists():
             return False
-        old = read_json(path, 4096)
+        safe_path(path)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or not private_path(path):
+            raise AgentUnavailable('headless_child_projection_path_untrusted')
         try:
+            old = read_json(path, 4096)
+            expected = {'pid','birth','image'} if os.name == 'nt' else {'pid','birth'}
+            if (set(old) != expected or type(old.get('pid')) is not int or not 0 < old['pid'] <= 0xffffffff
+                    or not isinstance(old.get('birth'), str) or not 0 < len(old['birth']) <= 128):
+                raise ValueError('historical_child_projection_unrecognized')
             return process_identity(old['pid']) == old
-        except (AgentUnavailable, OSError, ValueError):
+        except (AgentUnavailable, OSError, ValueError, KeyError, TypeError):
+            # Optional historical projection is not native authority. Keep its
+            # bytes intact; the exact live presence fence still gates dispatch.
+            self.child_projection_writable = False
             return False
 
     def available(self, target, *, for_admission=True):
@@ -263,7 +276,8 @@ class HeadlessBackend:
                 self._check_paths()
                 if read_json(self.directory / 'owner.json', 8192) != self.worker:
                     raise AgentUnavailable('headless_owner_changed_before_native_input')
-                InstructionStore._atomic_json(self.directory / 'native-child.json', child)
+                if self.child_projection_writable:
+                    InstructionStore._atomic_json(self.directory / 'native-child.json', child)
                 write_new(attempts / (attempt_key + '.process.json'), child)
             def capture_sink(capture):
                 directory = self.directory / 'diagnostic-captures'
