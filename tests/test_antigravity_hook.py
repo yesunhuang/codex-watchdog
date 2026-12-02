@@ -124,6 +124,37 @@ def test_notification_source_has_no_reply_target_and_claims_once_after_restart(c
     assert not list(runtime.rglob('*ticket*'))
 
 
+def test_uncertain_old_notification_does_not_replay_or_block_later_completion(configured):
+    path,binding,reader,transcript=configured
+    append_turn(path,binding,reader,transcript)
+    attempts=[]
+    config=NotificationConfig(windows_message_enabled=True,windows_message_target='unit-test-target')
+    def sender(argv,timeout):
+        attempts.append(argv)
+        if len(attempts)==1:raise OSError('uncertain after possible external attempt')
+        return 0
+    def run():
+        return hook.notify_once(path,reader=reader,
+            notifier=EnvironmentNotifier(Path(binding['runtime']),config,message_runner=sender),
+            private=lambda p:True,now=1796180402)
+    run();assert len(attempts)==1
+    append_turn(path,binding,reader,transcript,index=2)
+    run();run()
+    assert len(attempts)==2  # Exactly one attempt for each independent completion.
+
+
+def test_failed_current_stop_does_not_block_next_native_user_span(configured):
+    path,binding,reader,transcript=configured
+    user,answer=records();transcript.write_bytes(user)
+    hook.observe(path,native_payload(binding,'PreInvocation'),reader=reader,private=lambda p:True)
+    with transcript.open('ab') as f:f.write(answer)
+    with pytest.raises(ValueError):hook.observe(path,native_payload(binding,'Stop',terminationReason='USER_CANCELED'),
+        reader=reader,private=lambda p:True,now=1796180402)
+    append_turn(path,binding,reader,transcript,index=2)
+    state=hook.read_json(hook.cursor_path(binding),hook.MAX_STATE_BYTES,private=lambda p:True)
+    assert len(state['completions'])==1 and state['cursor']['last_user_index']==2
+
+
 def test_current_owner_change_and_expiry_do_not_send(configured):
     path,binding,reader,transcript=configured
     append_turn(path,binding,reader,transcript)

@@ -72,6 +72,29 @@ def argv(command):
         kernel.LocalFree(result)
 
 
+def stdin_server_pid():
+    """Authenticate the native input pipe's creator, not just a descendant PID.
+
+    CreatePipe uses a uniquely named pipe internally. Unavailable peer metadata
+    is unknown, including a console/PTY or a shell-created replacement pipe.
+    The inherited handle is queried only; it is never closed or reconfigured.
+    """
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetStdHandle.argtypes = (w.DWORD,)
+    kernel.GetStdHandle.restype = w.HANDLE
+    kernel.GetFileType.argtypes = (w.HANDLE,)
+    kernel.GetFileType.restype = w.DWORD
+    kernel.GetNamedPipeServerProcessId.argtypes = (w.HANDLE, ctypes.POINTER(w.ULONG))
+    kernel.GetNamedPipeServerProcessId.restype = w.BOOL
+    handle = kernel.GetStdHandle(0xfffffff6)  # STD_INPUT_HANDLE
+    pid = w.ULONG()
+    if (not handle or kernel.GetFileType(handle) != 3 or
+            not kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(pid)) or not pid.value):
+        return None
+    return int(pid.value)
+
+
 class WindowReader:
     def __init__(self):
         from ctypes import wintypes as w
@@ -175,11 +198,12 @@ def private_path(path, reader=None):
 
 class WindowsCallbackReader:
     """Immutable PID/birth generations and bounded live callback ancestry."""
-    def __init__(self, reader=None, windows=None, parse_argv=None):
+    def __init__(self, reader=None, windows=None, parse_argv=None, input_peer=None):
         require(sys.platform == 'win32' or reader is not None, 'windows_only_observer')
         self.reader = reader or Win32ProcessReader()
         self.windows = windows or WindowReader()
         self.parse_argv = parse_argv or argv
+        self.input_peer = input_peer or stdin_server_pid
 
     def _entries(self):
         rows = self.reader.entries(MAX_PROCESSES)
@@ -273,8 +297,11 @@ class WindowsCallbackReader:
                 parent = self._identity(parent_pid)
                 require(parent.birth <= child.birth, 'callback_parent_reused')
                 if parent.pid == current['backend'].pid:
+                    peer = self.input_peer()
+                    require(type(peer) is int and peer == parent.pid, 'callback_input_pipe_owner_unproven')
                     return dict(callback_authenticated=True, native_writer_exclusive=False,
-                        native_control=False, backend_pid=parent.pid, backend_birth=parent.birth)
+                        callback_input_pipe_authenticated=True, native_control=False,
+                        backend_pid=parent.pid, backend_birth=parent.birth)
                 # Only the vendor's shell wrapper may occur before its backend.
                 require(Path(parent.image).name.casefold() == 'cmd.exe', 'foreign_callback_ancestor')
                 child = parent

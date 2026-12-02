@@ -23,7 +23,7 @@ def fixture_reader(tmp_path):
         def identity(self,pid):return identities.get(pid)
     class Windows:
         def read(self,hwnd):return 1,'Workspace - Visual Studio Code'
-    native=WindowsCallbackReader(reader=Reader(),windows=Windows(),parse_argv=lambda c:c.split())
+    native=WindowsCallbackReader(reader=Reader(),windows=Windows(),parse_argv=lambda c:c.split(),input_peer=lambda:4)
     status='  0 100 2 window [4] (Workspace - Visual Studio Code)\n 0 100 3 extension-host [4]\n'
     binding=native.bind(hwnd=77,renderer_pid=2,host_pid=3,backend_pid=4,workspace=tmp_path,
         status=status,verify_signature=lambda *args:None)
@@ -35,6 +35,15 @@ def test_current_real_tree_roles_and_callback_ancestry_are_separate_from_writer_
     proof=native.current(binding,callback_pid=5)
     assert proof['callback_authenticated'] is True
     assert proof['native_writer_exclusive'] is False and proof['native_control'] is False
+    assert proof['callback_input_pipe_authenticated'] is True
+
+
+@pytest.mark.parametrize('peer',[None,6,True],ids=['unknown-channel','shell-created-pipe','invalid-peer-type'])
+def test_descendant_with_unproven_input_pipe_cannot_forge_callback(tmp_path,peer):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    native.input_peer=lambda:peer
+    with pytest.raises(ValueError,match='callback_input_pipe_owner_unproven'):
+        native.current(binding,callback_pid=5)
 
 
 @pytest.mark.parametrize('change',['birth','foreign-user','dead','reparent','foreign-shell','parent-reuse'],

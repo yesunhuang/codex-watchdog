@@ -18,7 +18,7 @@ provider settings are unchanged.
 An operator first verifies the exact live window and process roles with VS Code's
 supported `--status` report. The selected Google backend must belong to that
 extension host and workspace. Binding checks current Windows process identities
-and births, the window owner, and approved Microsoft/Google image signatures.
+and births, the window owner, and approved Microsoft/Google image signatures. The callback input pipe must also identify the pinned Google backend as its server; a descendant process alone is insufficient. Missing pipe-owner evidence refuses that callback.
 Ambiguous or changed owners are refused instead of selecting the newest process.
 
 Use an existing private runtime outside the workspace, then:
