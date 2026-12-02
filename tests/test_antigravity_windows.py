@@ -1,5 +1,9 @@
 from dataclasses import replace
 import copy
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,6 +69,14 @@ def test_unrelated_actual_process_and_changed_image_refuse(tmp_path):
     with pytest.raises(ValueError):native.current(binding,callback_pid=5)
 
 
+def test_pinned_image_generation_change_refuses_from_otherwise_valid_binding(tmp_path):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    assert native.current(binding,callback_pid=5)['callback_authenticated'] is True
+    (tmp_path/'agy.exe').write_bytes(b'changed generation')
+    with pytest.raises(ValueError,match='image_generation_changed'):
+        native.current(binding,callback_pid=5)
+
+
 @pytest.mark.parametrize('change',['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'],
     ids=['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'])
 def test_malformed_nested_binding_cannot_remove_authentication_checks(tmp_path,change):
@@ -77,9 +89,6 @@ def test_malformed_nested_binding_cannot_remove_authentication_checks(tmp_path,c
     elif change=='bool-birth':binding['processes']['backend']['birth']=True
     else:next(iter(binding['images'].values()))['unexpected']=True
     with pytest.raises(ValueError):native.current(binding,callback_pid=5)
-    parent[5]=6
-    (tmp_path/'agy.exe').write_bytes(b'changed generation')
-    with pytest.raises(ValueError):native.current(binding,callback_pid=5)
 
 
 @pytest.mark.parametrize('extra',[' 0 100 2 window [5] (Workspace - Visual Studio Code)\n',
@@ -88,3 +97,14 @@ def test_ambiguous_current_editor_status_refuses(tmp_path,extra):
     native,binding,identities,parent,status=fixture_reader(tmp_path)
     with pytest.raises(ValueError):native.bind(hwnd=77,renderer_pid=2,host_pid=3,backend_pid=4,
         workspace=tmp_path,status=status+extra,verify_signature=lambda *args:None)
+
+
+@pytest.mark.skipif(os.name!='nt',reason='Windows kernel pipe creator query')
+def test_native_inherited_input_pipe_creator_remains_visible_after_eof():
+    program=('import sys,json; sys.stdin.buffer.read(); '
+        'from codex_watchdog.antigravity_windows import stdin_server_pid; '
+        'print(json.dumps({"server_pid":stdin_server_pid()}))')
+    result=subprocess.run([sys.executable,'-I','-B','-c',program],input=b'bounded native pipe probe',
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+    assert result.returncode==0 and not result.stderr
+    assert json.loads(result.stdout)['server_pid']==os.getpid()
