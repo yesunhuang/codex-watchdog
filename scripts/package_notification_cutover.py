@@ -53,6 +53,20 @@ def proc_record(pid):
     return row
 
 
+def _census_record(entry):
+    # Exit can remove /proc/PID/exe before stat reports Z/X or the directory
+    # disappears. Re-observe briefly; never infer closure from missing exe.
+    for attempt in range(3):
+        try:
+            return proc_record(int(entry.name)), False
+        except FileNotFoundError:
+            if not entry.exists():
+                return None, True
+            if attempt < 2:
+                time.sleep(.005)
+    raise AssertionError("live fixture census image unavailable")
+
+
 def claims(runtime):
     path = runtime / "notifications/recent-notification-claims.sqlite3"
     if not path.exists():
@@ -118,24 +132,10 @@ class FixtureSenders:
             if not entry.name.isdecimal():
                 continue
             pid = int(entry.name)
-            try:
-                row = proc_record(pid)
-            except FileNotFoundError:
-                # A live same-UID process with no classifiable image is unknown.
-                if entry.exists():
-                    try:
-                        check = proc_record(pid)
-                    except FileNotFoundError:
-                        assert not entry.exists(), "live fixture census image unavailable"
-                        check = None
-                    if check is not None:
-                        row = check
-                    else:
-                        vanished.append(pid)
-                        continue
-                else:
-                    vanished.append(pid)
-                    continue
+            row, did_vanish = _census_record(entry)
+            if did_vanish:
+                vanished.append(pid)
+                continue
             if row is None:
                 continue
             records.append(row)
