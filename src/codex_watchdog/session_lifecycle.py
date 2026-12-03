@@ -121,13 +121,19 @@ class SessionLifecycle:
                 remote['authority'],remote['repo_path'],remote['storage_key'])
             authority._resolve_target(target) if hasattr(authority,'_resolve_target') else None
         else:
-            target=RelayTarget(workspace.workspace_id,workspace.session_id,workspace.execution_locality)
+            target = getattr(workspace, 'relay_target', None)
+            if target is None:
+                target=RelayTarget(workspace.workspace_id,workspace.session_id,workspace.execution_locality)
+            elif (not isinstance(target, RelayTarget) or target.agent_kind != 'agy-headless'
+                  or target.thread_id != workspace.session_id or target.workspace_id != workspace.workspace_id):
+                raise ValueError('lifecycle_adapter_identity_mismatch')
         label = notification_workspace_label(workspace.workspace_id, str(workspace.repo_root))
+        agent_label = 'Antigravity headless' if target.agent_kind == 'agy-headless' else 'Codex'
         event = NotificationEvent(workspace_id=workspace.workspace_id, event_type="session_hello",
             transition_fingerprint=sha256_text(json.dumps(dict(session_id=workspace.session_id,
                 generation=state["generation"], providers=providers), sort_keys=True)),
             subject=f"[Codex Watchdog] {label} monitoring active",
-            message="Hello. Monitoring is active for this existing Codex session. Reply here to send a new command; previous expired threads remain closed.",
+            message=f"Hello. Monitoring is active for this existing {agent_label} session. Reply here to send a new command; previous expired threads remain closed.",
             relay_target=target,
             provider_filter=tuple(providers), source_born=min(original_births))
         return self.notifier.notify(event).to_dict()

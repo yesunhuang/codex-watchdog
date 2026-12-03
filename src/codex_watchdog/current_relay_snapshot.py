@@ -37,6 +37,10 @@ def control_mapping_empty(store):
 
 
 def control_mapping_identity(store, entry, event_id=None):
+    if (isinstance(entry, dict) and ('agent_kind' in entry or 'owner_generation' in entry
+            or isinstance(entry.get('target'), dict) and
+            ('agent_kind' in entry['target'] or 'owner_generation' in entry['target']))):
+        raise ControlError("control_reply_mapping_non_codex_target")
     if (not isinstance(entry, dict) or entry.get("thread_id", store.thread_id) != store.thread_id
             or "target" in entry and (not isinstance(entry["target"], dict)
             or entry["target"].get("thread_id") != store.thread_id)):

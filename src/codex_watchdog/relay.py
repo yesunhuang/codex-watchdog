@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 import uuid
 
 from .models import sha256_text
+from .storage import StoreBusyError
 from .control_state import control_root, control_read_json
 from .remote_control import RemoteControlClient
 
@@ -116,8 +117,19 @@ class RelayTarget:
     remote_authority: Optional[str] = None
     remote_repo_path: Optional[str] = None
     remote_storage_key: Optional[str] = None
+    agent_kind: str = "codex"
+    owner_generation: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.agent_kind not in ("codex", "agy-headless", "google_antigravity_vscode"):
+            raise ValueError("relay agent kind is invalid")
+        if self.agent_kind == "codex":
+            if self.owner_generation is not None:
+                raise ValueError("legacy Codex target cannot contain adapter generation")
+        elif (_canonical_uuid(self.owner_generation) != self.owner_generation
+              or self.owner_generation is None or _canonical_uuid(self.thread_id) != self.thread_id
+              or self.execution_locality != "process_local"):
+            raise ValueError("relay adapter requires exact local owner generation")
         if not isinstance(self.workspace_id, str) or not self.workspace_id.strip():
             raise ValueError("relay workspace id must be a non-empty string")
         if _canonical_uuid(self.thread_id) is None:
@@ -144,7 +156,7 @@ class RelayTarget:
             raise ValueError("remote relay target routing is invalid")
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        value = {
             "workspace_id": self.workspace_id,
             "thread_id": self.thread_id,
             "execution_locality": self.execution_locality,
@@ -152,10 +164,14 @@ class RelayTarget:
             "remote_repo_path": self.remote_repo_path,
             "remote_storage_key": self.remote_storage_key,
         }
+        # Preserve every previous Codex wire identity/hash and upgrade journal.
+        if self.agent_kind != "codex":
+            value.update(agent_kind=self.agent_kind, owner_generation=self.owner_generation)
+        return value
 
     @classmethod
     def from_dict(cls, value: Any) -> "RelayTarget":
-        if not isinstance(value, dict) or frozenset(value) != frozenset(
+        legacy = frozenset(
             {
                 "workspace_id",
                 "thread_id",
@@ -164,7 +180,10 @@ class RelayTarget:
                 "remote_repo_path",
                 "remote_storage_key",
             }
-        ):
+        )
+        if (not isinstance(value, dict) or frozenset(value) not in
+                (legacy, legacy | {"agent_kind", "owner_generation"})
+                or "agent_kind" in value and value["agent_kind"] == "codex"):
             raise ValueError("Slack relay target is malformed")
         return cls(**value)
 
@@ -205,6 +224,22 @@ def native_reply_guarded(method):
         from .control_context import effect_guard
         from .control_state import ControlError
         target = mapping.target
+        accepts = getattr(self.queue_dispatcher, 'accepts_target', None)
+        if accepts is not None and not accepts(target):
+            return ReplyResult('ignored_unsupported_agent', target.workspace_id)
+        if target.agent_kind != "codex":
+            # No Google target may fall through to Codex's owner/queue protocol.
+            from .agent_dispatch import AgentUnavailable
+            guard = getattr(self.queue_dispatcher, "admission_guard", None)
+            if target.agent_kind != "agy-headless" or guard is None:
+                return ReplyResult("ignored_unsupported_agent", target.workspace_id)
+            with ExitStack() as adapter_scope:
+                try:
+                    adapter_scope.enter_context(guard(target))
+                except (AgentUnavailable, StoreBusyError):
+                    return ReplyResult("deferred", target.workspace_id,
+                                       delivery_status="native_owner_busy_before_admission")
+                return method(self, mapping, *args, **kwargs)
         home = getattr(self.queue_dispatcher, "codex_home", None)
         with ExitStack() as scope:
             try:
@@ -229,6 +264,8 @@ class ExactThreadRelay:
     def _controlled_reply(self, mapping, event_key, instruction_id, text, *, check_legacy_receipt=True):
         from .remote_ssh import RemoteSshTarget
         target = mapping.target
+        if target.agent_kind != "codex":
+            return None  # Its own adapter, never the Codex control store.
         if target.execution_locality == "remote_ssh":
             adapter = self.remote_ssh_adapter
             if not getattr(adapter, "supports_control", False):
@@ -293,6 +330,11 @@ class ExactThreadRelay:
     ) -> str:
         from .remote_ssh import RemoteSshTarget
         target = mapping.target
+        if target.agent_kind != "codex":
+            dispatch = getattr(self.queue_dispatcher, "dispatch_target", None)
+            if target.agent_kind != "agy-headless" or dispatch is None:
+                raise ValueError("unsupported_agent_dispatch")
+            return dispatch(target, instruction_id, text, self.reply_source).status
         if target.execution_locality == "process_local":
             return self.queue_dispatcher.dispatch(
                 target.thread_id, instruction_id, text, self.reply_source,

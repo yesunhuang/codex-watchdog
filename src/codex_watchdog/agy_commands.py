@@ -1,0 +1,175 @@
+"""Opt-in headless CLI. No GUI discovery or production monitor modification."""
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+from .agent_dispatch import AgentDispatcher, AgentUnavailable
+from .agy_headless import HeadlessBackend, initialize
+from .agy_native import AgyNative, customization_snapshot, MODEL
+from .antigravity_windows import signed_by
+from .models import utc_now
+from .storage import InstructionStore, StoreBusyError
+
+
+def services(backend):
+    from .messaging_setup import prepare_launch
+    from .notifications import EnvironmentNotifier, NotificationConfig
+    from .remote_ssh import RemoteSshAdapter
+    from .slack_poll import SlackReplyPoller
+    from .slack_relay import SlackReplyRelay
+    os.environ.update(prepare_launch(backend.runtime, allow_auto=False,
+                                   output=lambda text: print(text, file=sys.stderr)))
+    config = NotificationConfig.from_environment()
+    if (not config.slack_relay_configured or config.slack_reply_mode != 'poll'
+            or 'slack' not in config.interactive_providers):
+        raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
+    # This adapter implements Slack only. Reuse a saved multi-provider profile's
+    # Slack portion in memory; do not rewrite it or advertise unsupported tickets.
+    config = replace(config, interactive_transport='slack')
+    notifier = EnvironmentNotifier(backend.runtime, config)
+    relay = SlackReplyRelay.from_notification_config(backend.runtime, config,
+        queue_dispatcher=AgentDispatcher(None, backend), remote_ssh_adapter=RemoteSshAdapter())
+    relay.thread_store = notifier.slack_thread_store
+    return notifier, relay, SlackReplyPoller(relay)
+
+
+def lifecycle(backend, notifier):
+    from .session_lifecycle import SessionLifecycle
+    workspace = SimpleNamespace(session_id=backend.target.thread_id, workspace_id=backend.target.workspace_id,
+        execution_locality='process_local', repo_root=Path(backend.binding['workspace']),
+        relay_target=backend.target)
+    activation = backend.directory / 'activation.json'
+    enrolled = (json.loads(activation.read_text('utf8'))['requested_at'] if activation.exists()
+                else backend.binding['created_at'])
+    return SessionLifecycle(backend.runtime, notifier).observe(workspace,
+        dict(exact=True, genuine_at=None, turn_active=backend.busy, queue_active=backend.queue.has_pending()),
+        verified_owner=True, enrollment_at=enrolled)
+
+
+def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
+    if not 0.25 <= poll_seconds <= 60:
+        raise ValueError('headless_poll_interval')
+    with backend.own_worker():
+        if once:
+            poller.lock.__enter__()
+        else:
+            poller.start()  # Keep existing listener ownership, fairness and 429 backoff.
+        # The native worker does not block Git observation or provider fairness.
+        def work():
+            last = None
+            while not backend.stop.is_set():
+                try:
+                    result = backend.work_once(notifier)
+                    if result.get('status') != 'idle' and result != last:
+                        print(json.dumps(result, sort_keys=True), flush=True)
+                    last = result
+                except Exception as error:
+                    result = dict(status='headless_action_refused', error_type=type(error).__name__)
+                    if result != last:
+                        print(json.dumps(result), flush=True)
+                    last = result
+                if once:
+                    break
+                backend.stop.wait(0.25)
+
+        thread = threading.Thread(target=work, name='agy-native-fifo')
+        thread.start()
+        last_observation = {}
+        try:
+            while True:
+                if not thread.is_alive() and not once:
+                    raise AgentUnavailable('headless_native_consumer_unavailable')
+                stop_request = backend.directory / 'stop-request.json'
+                if stop_request.exists():
+                    from .antigravity_hook import read_json
+                    requested = read_json(stop_request, 8192)
+                    if (requested.get('target') == backend.target.to_dict()
+                            and requested.get('worker_epoch') == backend.worker['worker_epoch']):
+                        break
+                actions = (lambda: lifecycle(backend, notifier), backend.observe_git)
+                if once:
+                    actions += (poller.poll_once,)
+                for number, action in enumerate(actions):
+                    try:
+                        result = action()
+                        visible = (number != 0 or result.get('activated') or result.get('dormant')
+                                   or result.get('notifications'))
+                        if visible and result != last_observation.get(number):
+                            print(json.dumps(result, sort_keys=True, default=str), flush=True)
+                        last_observation[number] = result
+                    except Exception as error:
+                        print(json.dumps(dict(status='headless_observation_refused', error_type=type(error).__name__)), flush=True)
+                InstructionStore._atomic_json(backend.directory / 'current-session.json',
+                    dict(schema_version=1, agent_kind='agy-headless', target=backend.target.to_dict(),
+                         owner=backend.worker, observed_at=utc_now(), native_busy=backend.busy,
+                         executable_reply=True, original_gui_attach=False, tool_policy='inline-text-only'))
+                if once:
+                    break
+                backend.stop.wait(poll_seconds)
+        finally:
+            backend.stop.set()
+            if once:
+                poller.lock.__exit__(None, None, None)
+            else:
+                poller.close()
+            thread.join(timeout=310)
+            if thread.is_alive():
+                raise AgentUnavailable('headless_native_worker_not_drained')
+
+
+def run(args):
+    try:
+        if args.command == 'agy-headless-init':
+            native = AgyNative(args.executable, args.sha256, args.configuration_sha256, args.inline_cwd)
+            native.preflight()
+            if os.name == 'nt':
+                signed_by(native.executable, 'Google LLC')
+            version = subprocess.run([str(native.executable), '--version'], shell=False,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+                **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
+            if version.returncode != 0 or version.stderr or len(version.stdout) > 1024:
+                raise AgentUnavailable('headless_cli_version_unverified')
+            binding = initialize(args.runtime, args.workspace, native, version=version.stdout.decode('utf8').strip())
+            result = dict(status='bound', target=binding['target'], model=MODEL,
+                          original_gui_attach=False, tool_policy='inline-text-only')
+        elif args.command == 'agy-headless-config-status':
+            result = dict(status='configuration_pin', sha256=customization_snapshot(), model=MODEL,
+                          requires_explicit_configuration_review=True)
+        else:
+            backend = HeadlessBackend(args.runtime)
+            if args.command == 'agy-headless-status':
+                result = dict(status='bound', target=backend.target.to_dict(), model=MODEL,
+                              queue=backend.queue.summary(), original_gui_attach=False,
+                              tool_policy='inline-text-only')
+            elif args.command == 'agy-headless-stop':
+                from .antigravity_hook import read_json
+                owner = read_json(backend.directory / 'owner.json', 8192)
+                backend.available(backend.target, for_admission=False)
+                InstructionStore._atomic_json(backend.directory / 'stop-request.json',
+                    dict(schema_version=1, target=backend.target.to_dict(), worker_epoch=owner['worker_epoch']))
+                result = dict(status='stop_requested', target=backend.target.to_dict())
+            elif args.command == 'agy-headless-activate':
+                # Explicit operator activity; restart/polling never refreshes TTL.
+                backend._check_paths()
+                InstructionStore._atomic_json(backend.directory / 'activation.json',
+                                              dict(schema_version=1, requested_at=time.time()))
+                result = dict(status='activation_requested', target=backend.target.to_dict())
+            else:
+                backend.diagnostic_capture = args.diagnostic_capture
+                notifier, relay, poller = services(backend)
+                monitor(backend, notifier, relay, poller, once=args.once, poll_seconds=args.poll_seconds)
+                result = dict(status='stopped', target=backend.target.to_dict())
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except Exception as error:
+        # Exception messages from vendor/provider paths may contain private data.
+        print(json.dumps(dict(status='refused', error_type=type(error).__name__, automatic_retry=False)))
+        return 1

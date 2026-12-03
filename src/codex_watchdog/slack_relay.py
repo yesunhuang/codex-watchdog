@@ -293,6 +293,8 @@ class SlackReplyRelay(ExactThreadRelay):
         if claim is None:
             return False
         target, destination, fingerprint = claim
+        if target.agent_kind == 'google_antigravity_vscode':
+            return False
         text = slack_message_with_host(
             f"Hello! Binding successful. "
             f"Workspace: {target.workspace_id}, Session: {target.thread_id}. "
@@ -382,6 +384,11 @@ class SlackReplyRelay(ExactThreadRelay):
             if not is_admin:
                 return SlackReplyResult("ignored_unauthorized")
             return SlackReplyResult("ignored_unknown_thread")
+        if mapping.target.agent_kind == 'google_antigravity_vscode':
+            return SlackReplyResult('ignored_unsupported_agent', mapping.target.workspace_id)
+        accepts = getattr(self.queue_dispatcher, 'accepts_target', None)
+        if accepts is not None and not accepts(mapping.target):
+            return SlackReplyResult('ignored_unsupported_agent', mapping.target.workspace_id)
 
         stable_event_id = self._event_key(event, event_id)
         if text.strip().split(None, 1)[0].lower() == "bot":

@@ -1,29 +1,32 @@
-# Codex WatchDog 3.0.0
+# Codex WatchDog 3.1.0
 
-Add an opt-in Windows observer for one explicitly bound conversation in Google's
-official Antigravity VS Code extension. It authenticates the current window,
-signed process images, process births, callback ancestry and input-pipe server;
-correlates a bounded normal first-pass no-tool transcript span; and reuses the
-existing notification-only path with durable at-most-once claims. It never emits
-an executable reply ticket, approval or continuation. Original-extension idle
-external wake remains unsupported. The packaged Windows callback permits only
-its current frozen process's direct same-image bootloader parent while retaining
-the exact Google input-pipe, process-generation and ancestry checks.
+Add an opt-in relay for a **separately owned official Antigravity CLI
+conversation**. Authorized Slack replies and newly observed Git tips enter a
+durable bounded FIFO. One native turn runs at a time; unclaimed Git updates
+coalesce to the latest tip, and each completed result is sent once to Slack.
 
-The original-extension observer is Windows-only. A separate headless Antigravity
-CLI worker and its background registration are not integrated product features
-in this release. No hook is automatically installed in a real user workspace.
+The first permission tier is inline text only: no model file reads, edits,
+shell commands, MCP or paid-credit overages. Exact conversation, worker lifetime,
+OS owner, process birth, generation, executable, model and permission evidence
+must match. Failed, uncertain and crash-left attempts remain terminal; independent
+later inputs can progress without resetting old claims. Existing human allowlists,
+session grants, one-shot tickets, last-four/72-hour limits and provider backoff
+remain in force. The worker uses a new explicitly isolated runtime and does not
+import Codex grants or create a replacement editor session.
 
-The major version is a naming decision, not a state reset. Existing Codex native
-sessions, compatible profiles, credentials, grants, tickets, consumed UUIDs and
-uncertain notification claims remain preserved. Every shared-source platform is
-rebuilt from the same revision. Package gates use actual public 2.3.14 executables
-before candidate upgrades: Windows x64, macOS ARM64 preview, Linux x64 and ARM64.
-Fresh-install, owner-lock, privacy/security and Windows embedded-icon checks
-remain separate required gates.
+Native Slack/Git acceptance is verified on Windows. macOS/Linux include shared
+code and package fixtures; real vendor CLI integration remains unverified there.
+Detached current-user execution is supported without an open terminal; reboot,
+logoff and pre-login persistence are not promised. See the packaged
+[headless setup guide](antigravity-headless.md).
 
-The existing relay-fence and Git-reactivation corrections remain in place. Busy
-unclaimed replies defer before consuming their ticket; already attempted or
-uncertain effects stay terminal. There is no historical replay, native session
-replacement, backlog catch-up or reset. macOS remains an ARM64 developer preview;
-Linux x64 retains the glibc2.28 baseline.
+The original official Antigravity VS Code observer remains outbound-only.
+Original-extension replies, native approvals and parked/idle external wake are
+unavailable. Headless CLI completion is not an original-extension Stop event.
+
+Compatible Codex profiles, credentials, grants, consumed tickets and uncertain
+claims are preserved. All four native packages are rebuilt from the same source,
+with actual public 3.0.0 as the upgrade predecessor, privacy/license inventories
+and the approved embedded Windows icon. macOS remains an Apple Silicon developer
+preview; Linux x64 retains its glibc2.28 baseline. No real-user hook or headless
+worker is automatically enrolled during upgrade.

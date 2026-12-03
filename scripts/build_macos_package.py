@@ -85,6 +85,7 @@ def main() -> None:
     (package / finder_launcher).chmod(0o755)
     shutil.copy2(ROOT / "LICENSE", package / "LICENSE")
     shutil.copy2(ROOT / "docs/MACOS_PACKAGE.md", package / "MACOS_PACKAGE.md")
+    shutil.copy2(ROOT / "docs/antigravity-headless.md", package / "antigravity-headless.md")
     shutil.copy2(ROOT / "docs/FEISHU_LARK.md", package / "FEISHU_LARK.md")
     shutil.copy2(ROOT / "docs/MESSAGING_SETUP.md", package / "MESSAGING_SETUP.md")
     shutil.copy2(ROOT / "docs/SETUP.md", package / "SETUP.md")

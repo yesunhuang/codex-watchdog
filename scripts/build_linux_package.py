@@ -93,6 +93,7 @@ def main() -> None:
     package.mkdir()
     shutil.copy2(executable, package / "codex-watchdog")
     for source, target in (("LICENSE", "LICENSE"), ("docs/LINUX_PACKAGE.md", "LINUX_PACKAGE.md"),
+                           ("docs/antigravity-headless.md", "antigravity-headless.md"),
                            ("docs/FEISHU_LARK.md", "FEISHU_LARK.md"),
                            ("docs/MESSAGING_SETUP.md", "MESSAGING_SETUP.md"),
                            ("docs/SETUP.md", "SETUP.md"),

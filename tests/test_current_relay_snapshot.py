@@ -43,6 +43,15 @@ def merge(store, values):
         return store.merge_relay_mappings({}, values)
 
 
+def test_adapter_mapping_never_enters_codex_projection(store):
+    value = entry(1)
+    value['target'] = dict(thread_id=SID, agent_kind='agy-headless',
+                           owner_generation='22222222-2222-4222-8222-222222222222')
+    with pytest.raises(cs.ControlError, match='non_codex_target'):
+        merge(store, [value])
+    assert store.relay_mappings() == []
+
+
 def test_n4_per_provider_immutable_creation_expiry_and_no_resurrection(store):
     for provider in ("slack", "lark", "onebot"):
         merge(store, [entry(n, provider) for n in range(5)])

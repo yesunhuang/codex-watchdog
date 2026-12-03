@@ -412,6 +412,9 @@ class NotificationEvent:
     source_observer: bool = False
 
     def __post_init__(self) -> None:
+        if (self.relay_target is not None and
+                self.relay_target.agent_kind == "google_antigravity_vscode"):
+            raise ValueError("original Google GUI observer cannot advertise executable tickets")
         if type(self.source_observer) is not bool or self.source_observer and (
                 self.relay_target is not None or self.source_thread_id is not None or self.provider_filter is not None):
             raise ValueError("notification observer cannot be a native relay target")
@@ -1107,9 +1110,11 @@ class EnvironmentNotifier:
             relay_target = event.relay_target if self.config.slack_relay_configured else None
             relay_text = text
             if relay_target is not None:
+                agent_label = ('Antigravity headless conversation' if relay_target.agent_kind == 'agy-headless'
+                               else 'Codex thread')
                 relay_text += (
                     "\n\n_Reply in this Slack thread to send text to this exact "
-                    "existing Codex thread._"
+                    "existing " + agent_label + "._"
                 )
             bound_channel: Optional[str] = None
             if relay_target is not None:

@@ -40,14 +40,17 @@ VS Code Codex sessions. It connects people, agents, machines, and communication
 surfaces without asking a team to move into another agent platform, runtime,
 dashboard, database, scheduler, or mandatory central manager.
 
-Version 3 adds an opt-in Windows observer for Google's official
-Antigravity VS Code extension. It observes bounded completed turns and uses
-existing notification routes. This is outgoing notification support: Slack replies
-and Git changes cannot execute or wake this original Antigravity conversation.
-Native approval and idle external wake remain unavailable. See the
-[observer guide](docs/antigravity-observer.md). Existing Codex profiles and
-provider authorization are reused. A separate headless CLI worker is outside
-this product capability.
+The opt-in Windows observer for Google's official Antigravity VS Code extension
+reports completed turns through existing notification routes. Original-extension
+replies, approvals and idle external wake remain unavailable; see the
+[observer guide](docs/antigravity-observer.md).
+
+Version 3.1 adds a separate, opt-in official Antigravity CLI conversation for
+Slack replies and Git-triggered explanations, with once-only output to Slack.
+Its initial permission tier accepts inline text only. Native Windows E2Es are
+verified; macOS/Linux vendor integration remains unverified. Existing Codex
+profiles and provider authorization are reused. See the
+[headless setup guide](docs/antigravity-headless.md).
 
 The core idea is simple: mature tools already solve their own jobs well. GitHub is
 good at durable collaborative state and audit history. Slack, Feishu/Lark, and QQ
