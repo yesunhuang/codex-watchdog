@@ -40,12 +40,15 @@ control fabric です。人、Agent、マシン、通信インターフェース
 別の Agent platform、runtime、dashboard、DB、scheduler、あるいは必須の中央 manager への
 移行を要求しません。
 
-v3 は、Google 公式 Antigravity VS Code 拡張向けに、明示的に有効化する
-Windows オブザーバーを追加します。上限のある完了ターンを観測し、既存の通知経路を
-使います。これは完了通知の送信のみで、Slack 返信や Git の変更から元の Antigravity
-会話に実行を指示したり、wake したりすることはできません。承認やアイドル時の外部 wake も未対応です。
-[ガイド](docs/antigravity-observer.md)を参照してください。既存の Codex
-設定とプロバイダー認可を再利用します。別のヘッドレス CLI worker は対象外です。
+Google 公式 Antigravity VS Code 拡張向けの任意の Windows オブザーバーは、
+完了ターンを既存の通知経路へ送ります。元の拡張への返信実行、承認、アイドル時の
+外部 wake は未対応です。[ガイド](docs/antigravity-observer.md)を参照してください。
+
+v3.1 は、Slack 返信と Git 変更の説明を受け取り、結果を Slack に一度だけ送る、
+独立した公式 Antigravity CLI 会話を任意で追加します。初期権限は入力テキストのみです。
+Windows のネイティブ E2E は検証済みですが、macOS/Linux のベンダー CLI 統合は未検証です。
+既存の Codex 設定とプロバイダー認可を再利用します。
+[ヘッドレス設定ガイド](docs/antigravity-headless.md)を参照してください。
 
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、

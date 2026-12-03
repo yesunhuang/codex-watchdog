@@ -135,6 +135,7 @@ class HeadlessBackend:
         self.queue = HeadlessQueue(self.directory / 'queue.sqlite3', self.target)
         self.local = threading.local()
         self.worker = None
+        self._worker_lock = None
         self.stop = threading.Event()
         self.busy = False
         self.diagnostic_capture = False
@@ -172,6 +173,21 @@ class HeadlessBackend:
             self.child_projection_writable = False
             return False
 
+    def _owns_lifetime(self, owner):
+        # Native admission is local to this exact worker instance. A matching
+        # JSON PID plus somebody else's occupied lock is never a capability.
+        lock = self._worker_lock
+        handle = getattr(lock, '_handle', None)
+        if (self.worker != owner or owner.get('process') != process_identity(os.getpid())
+                or handle is None or handle.closed):
+            return False
+        try:
+            current = (self.directory / 'worker.lock').lstat()
+            return (stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                    and os.path.samestat(os.fstat(handle.fileno()), current))
+        except (OSError, ValueError):
+            return False
+
     def available(self, target, *, for_admission=True):
         self._check_paths()
         if target != self.target:
@@ -189,6 +205,8 @@ class HeadlessBackend:
         except StoreBusyError:
             pass
         if for_admission:
+            if not self._owns_lifetime(owner):
+                raise AgentUnavailable('headless_worker_lifetime_not_owned')
             self.native.preflight()
             if not self._current_child_busy():
                 from .agy_presence import busy
@@ -222,21 +240,25 @@ class HeadlessBackend:
     @contextmanager
     def own_worker(self):
         self._check_paths()
-        with FileLock(self.directory / 'worker.lock'):
+        with FileLock(self.directory / 'worker.lock') as lifetime:
             with FileLock(self.directory / 'admission.lock'):
                 owner = dict(schema_version=1, target=self.target.to_dict(), owner=owner_identity(),
                              process=process_identity(os.getpid()), worker_epoch=str(uuid.uuid4()), state='running')
                 InstructionStore._atomic_json(self.directory / 'owner.json', owner)
                 self.worker = owner
+                self._worker_lock = lifetime
             try:
                 yield self
             finally:
-                with FileLock(self.directory / 'admission.lock'):
-                    InstructionStore._atomic_json(self.directory / 'owner.json', dict(owner, state='stopped'))
-                self.worker = None
+                try:
+                    with FileLock(self.directory / 'admission.lock'):
+                        InstructionStore._atomic_json(self.directory / 'owner.json', dict(owner, state='stopped'))
+                finally:
+                    self.worker = None
+                    self._worker_lock = None
 
     def work_once(self, notifier):
-        if self.worker is None or self.worker['process'] != process_identity(os.getpid()):
+        if self.worker is None or not self._owns_lifetime(self.worker):
             raise AgentUnavailable('headless_worker_not_owned')
         self._check_paths()
         if not self.queue.has_pending():

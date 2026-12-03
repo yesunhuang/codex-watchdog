@@ -1,7 +1,7 @@
-# Antigravity headless relay — development preview
+# Antigravity headless relay
 
-This describes unreleased source. The public v3.0.0 packages support original
-Windows VS Code Antigravity observation and outbound notifications only.
+Version 3.1 adds a separately owned headless relay. The original Windows VS Code
+Antigravity observer introduced in 3.0 remains outbound notification only.
 
 The opt-in `agy-headless` backend owns a **separate official Antigravity CLI
 conversation**. It accepts authorized Slack replies and newly observed upstream
@@ -70,7 +70,9 @@ Completed results are bounded/redacted and notified once. Optional
 `--diagnostic-capture` retains bounded native streams in this private runtime for
 acceptance; those files must never be included in public artifacts.
 
-This preview has not completed release acceptance. Actual Slack/Git E2Es,
-negative ownership/permission/crash/history coverage, all-platform packaging,
-previous-public upgrade/privacy/icon checks and controlled deployment precede a
-new immutable v3.x release. Existing v3.0.0 assets and installations are unchanged.
+Native Windows acceptance covers authenticated Slack input and output, Git
+explanations, busy-tip coalescing and competing-writer refusal. macOS/Linux have
+source and package fixtures; real vendor CLI integration on those systems is
+unverified. An eligible official CLI, exact model and reviewed configuration are
+required on each host. Package availability alone does not prove CLI eligibility.
+The initial backend does not import Codex session grants or attach to an editor.
