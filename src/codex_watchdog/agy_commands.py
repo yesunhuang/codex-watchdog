@@ -18,6 +18,9 @@ from .storage import InstructionStore, StoreBusyError
 
 
 def services(backend):
+    if backend.binding.get('tool_tier') is not None:
+        from .agy_workspace import require_native_acceptance
+        require_native_acceptance(backend)  # No listener, Hello or ticket for an unaccepted tier.
     from .messaging_setup import prepare_launch
     from .notifications import EnvironmentNotifier, NotificationConfig
     from .remote_ssh import RemoteSshAdapter
@@ -92,7 +95,9 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
                     if (requested.get('target') == backend.target.to_dict()
                             and requested.get('worker_epoch') == backend.worker['worker_epoch']):
                         break
-                actions = (lambda: lifecycle(backend, notifier), backend.observe_git)
+                from .agy_handoff import advance
+                actions = (lambda: lifecycle(backend, notifier), backend.observe_git,
+                           lambda: advance(backend) or dict(status='automatic'))
                 if once:
                     actions += (poller.poll_once,)
                 for number, action in enumerate(actions):
@@ -108,7 +113,8 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
                 InstructionStore._atomic_json(backend.directory / 'current-session.json',
                     dict(schema_version=1, agent_kind='agy-headless', target=backend.target.to_dict(),
                          owner=backend.worker, observed_at=utc_now(), native_busy=backend.busy,
-                         executable_reply=True, original_gui_attach=False, tool_policy='inline-text-only'))
+                         executable_reply=True, original_gui_attach=False,
+                         tool_policy=backend.binding.get('tool_tier','inline-text-only')))
                 if once:
                     break
                 backend.stop.wait(poll_seconds)
@@ -125,8 +131,17 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
 
 def run(args):
     try:
-        if args.command == 'agy-headless-init':
-            native = AgyNative(args.executable, args.sha256, args.configuration_sha256, args.inline_cwd)
+        if args.command in ('agy-headless-init','agy-headless-enroll'):
+            enrolling=args.command=='agy-headless-enroll'
+            from .antigravity_hook import read_json
+            grant=read_json(args.workspace_grant,16384) if enrolling and args.workspace_grant else None
+            if grant is not None:
+                from .agy_workspace import WorkspaceNative
+                native=WorkspaceNative(args.executable,args.sha256,args.configuration_sha256,args.native_cwd,grant)
+            else:
+                native = AgyNative(args.executable,args.sha256,args.configuration_sha256,
+                    args.native_cwd if enrolling else args.inline_cwd,
+                    configuration_version=2 if enrolling else args.snapshot_version)
             native.preflight()
             if os.name == 'nt':
                 signed_by(native.executable, 'Google LLC')
@@ -135,18 +150,54 @@ def run(args):
                 **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
             if version.returncode != 0 or version.stderr or len(version.stdout) > 1024:
                 raise AgentUnavailable('headless_cli_version_unverified')
-            binding = initialize(args.runtime, args.workspace, native, version=version.stdout.decode('utf8').strip())
+            if enrolling:
+                from .agy_enrollment import enroll_existing
+                expected=read_json(args.native_owner,4096) if args.native_owner else None
+                binding=enroll_existing(args.runtime,args.workspace,native,args.conversation,
+                    version=version.stdout.decode('utf8').strip(),expected_native=expected,grant=grant)
+            else:
+                binding = initialize(args.runtime, args.workspace, native, version=version.stdout.decode('utf8').strip())
             result = dict(status='bound', target=binding['target'], model=MODEL,
-                          original_gui_attach=False, tool_policy='inline-text-only')
+                          original_gui_attach=False, tool_policy=binding.get('tool_tier','inline-text-only'),
+                          enrollment=binding.get('enrollment','new-explicit'))
+            from .agy_catalog import register, reason
+            try:
+                result['registry'] = register(HeadlessBackend(args.runtime), path=args.registry)
+            except Exception as error:
+                # Binding/native creation has already succeeded. Keep it and
+                # expose an independently recoverable discovery-index failure.
+                result['registry'] = dict(status='unavailable', reason=reason(error),
+                                          recovery='agy-headless-register')
         elif args.command == 'agy-headless-config-status':
-            result = dict(status='configuration_pin', sha256=customization_snapshot(), model=MODEL,
+            result = dict(status='configuration_pin',sha256=customization_snapshot(version=args.snapshot_version),
+                          snapshot_version=args.snapshot_version,model=MODEL,
                           requires_explicit_configuration_review=True)
+        elif args.command == 'agy-headless-list':
+            from .agy_catalog import list_sessions
+            result = list_sessions(path=args.registry, after=args.after, limit=args.limit)
         else:
             backend = HeadlessBackend(args.runtime)
-            if args.command == 'agy-headless-status':
-                result = dict(status='bound', target=backend.target.to_dict(), model=MODEL,
-                              queue=backend.queue.summary(), original_gui_attach=False,
-                              tool_policy='inline-text-only')
+            if args.command in ('agy-headless-status', 'agy-headless-show'):
+                from .agy_catalog import local_status
+                result = local_status(backend)
+            elif args.command == 'agy-headless-register':
+                from .agy_catalog import register
+                result = register(backend, path=args.registry)
+            elif args.command == 'agy-headless-update-grant':
+                from .agy_coding_grant import update
+                from .antigravity_hook import read_json
+                result=update(backend,read_json(args.workspace_grant,16384),read_json(args.acceptance,32768))
+                from .agy_catalog import register
+                changed=HeadlessBackend(args.runtime)
+                try:
+                    result['registry']=register(changed,path=args.registry,previous_binding_sha256=result['previous_binding_sha256'])
+                except Exception as error:
+                    from .agy_catalog import reason
+                    result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-update-grant')
+            elif args.command in ('agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return'):
+                from .agy_handoff import request, attach, give_back
+                action = {'agy-headless-handoff':request,'agy-headless-attach':attach,'agy-headless-return':give_back}[args.command]
+                result = action(backend, worker_epoch=args.worker_epoch, request_id=args.request_id)
             elif args.command == 'agy-headless-stop':
                 from .antigravity_hook import read_json
                 owner = read_json(backend.directory / 'owner.json', 8192)
@@ -171,5 +222,7 @@ def run(args):
         return 0
     except Exception as error:
         # Exception messages from vendor/provider paths may contain private data.
-        print(json.dumps(dict(status='refused', error_type=type(error).__name__, automatic_retry=False)))
+        from .agy_catalog import reason
+        print(json.dumps(dict(status='refused', error_type=type(error).__name__,
+                              reason=reason(error), automatic_retry=False)))
         return 1

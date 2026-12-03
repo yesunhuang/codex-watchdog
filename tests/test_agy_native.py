@@ -82,6 +82,13 @@ def test_cross_conversation_result_never_accepted():
     assert parse(stream(str(uuid.uuid4())), expected_session=str(uuid.uuid4()))['outcome'] == 'uncertain'
 
 
+def test_denied_actions_cannot_hide_in_an_otherwise_valid_zero_exit_result():
+    rows=stream(str(uuid.uuid4()))
+    rows[-1]['result']['denied_actions']=[dict(action='command',display_name='Bash')]
+    result=parse(rows)
+    assert result['outcome']=='uncertain' and 'response' not in result
+
+
 def test_native_resume_system_message_and_chunked_response():
     # CLI1.5.22 actual capture: resume emits a non-tool system_message between
     # this input and the new response. Historical claimed turns are not replayed.

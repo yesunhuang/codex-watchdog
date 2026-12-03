@@ -40,6 +40,7 @@ control fabric です。人、Agent、マシン、通信インターフェース
 別の Agent platform、runtime、dashboard、DB、scheduler、あるいは必須の中央 manager への
 移行を要求しません。
 
+Google Agent の主な入口は公式 Antigravity CLI です。既存の
 Google 公式 Antigravity VS Code 拡張向けの任意の Windows オブザーバーは、
 完了ターンを既存の通知経路へ送ります。元の拡張への返信実行、承認、アイドル時の
 外部 wake は未対応です。[ガイド](docs/antigravity-observer.md)を参照してください。
@@ -49,6 +50,9 @@ v3.1 は、Slack 返信と Git 変更の説明を受け取り、結果を Slack 
 Windows のネイティブ E2E は検証済みですが、macOS/Linux のベンダー CLI 統合は未検証です。
 既存の Codex 設定とプロバイダー認可を再利用します。
 [ヘッドレス設定ガイド](docs/antigravity-headless.md)を参照してください。
+実験的な Windows プロジェクトモードは既存の CLI 会話を登録し、Slack と Git から
+範囲を限定した読み取り・編集・テストを実行します。明示的なワークスペース権限と
+ネイティブ検証が必要です。[能力比較表](docs/antigravity-parity.md)を参照してください。
 
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、

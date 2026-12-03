@@ -71,8 +71,14 @@ def process_identity(pid):
     return dict(pid=pid, birth=birth)
 
 
-def customization_snapshot(home=None):
-    """Same bounded metadata contract as the reviewed private delegation skill."""
+def customization_snapshot(home=None, *, version=1):
+    """Version1 retains exact historical pins; v2 separates trust UI metadata.
+
+    Only the vendor's workspace-trust list is excluded in v2. Permissions,
+    model, billing, hooks, MCP, rules and unknown settings remain pinned.
+    """
+    if type(version) is not int or version not in (1,2):
+        raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
     home = Path.home() if home is None else Path(home)
     rows = []
     for name in ('.agents/AGENTS.md', '.agents/GEMINI.md', '.gemini/AGENTS.md',
@@ -85,7 +91,15 @@ def customization_snapshot(home=None):
             safe_path(path)
             if not path.is_file() or path.stat().st_size > 262144:
                 raise AgentUnavailable('headless_customization_budget')
-            row.append(sha(path.read_bytes()))
+            raw = path.read_bytes()
+            if version == 2 and name == '.gemini/antigravity-cli/settings.json':
+                settings = decode(raw,262144)
+                trusted = settings.pop('trustedWorkspaces',[])
+                if (not isinstance(trusted,list) or len(trusted)>1024
+                        or any(not isinstance(value,str) or len(value)>4096 for value in trusted)):
+                    raise AgentUnavailable('headless_workspace_trust_metadata_invalid')
+                raw = json.dumps(settings,sort_keys=True,separators=(',',':')).encode()
+            row.append(sha(raw))
         rows.append(row)
     for name in ('.gemini/config/plugins', '.gemini/config/sidecars', '.gemini/config/agents',
                  '.gemini/config/rules', '.gemini/config/skills', '.gemini/skills',
@@ -101,7 +115,8 @@ def customization_snapshot(home=None):
                     raise AgentUnavailable('headless_customization_budget')
                 names.append(entry.name)
         rows.append([name, path.exists(), sorted(names)])
-    return sha(json.dumps(rows, sort_keys=True).encode())
+    value = rows if version == 1 else dict(schema_version=2,rows=rows)
+    return sha(json.dumps(value, sort_keys=True).encode())
 
 
 def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None):
@@ -125,7 +140,7 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         if (init.get('model') != MODEL or init.get('permission_mode') != 'strict'
                 or cwd is not None and Path(init.get('cwd', '')).resolve() != Path(cwd)
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
-                or result.get('error') or type(result.get('num_turns')) is not int
+                or result.get('error') or result.get('denied_actions') or type(result.get('num_turns')) is not int
                 or result['num_turns'] < 1):
             raise ValueError()
         for row in rows[1:-1]:
@@ -162,20 +177,27 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
 
 
 class AgyNative:
-    def __init__(self, executable, executable_sha256, configuration_sha256, cwd, *, timeout=120):
+    def __init__(self, executable, executable_sha256, configuration_sha256, cwd, *, timeout=120,
+                 configuration_version=1):
         self.executable = safe_path(executable)
         self.executable_sha256 = executable_sha256
         self.configuration_sha256 = configuration_sha256
         self.cwd = safe_path(cwd)
+        if type(configuration_version) is not int or configuration_version not in (1,2):
+            raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
+        self.configuration_version = configuration_version
         if not 1 <= timeout <= 300:
             raise ValueError('headless_deadline_invalid')
         self.timeout = timeout
 
     def preflight(self):
         if (executable_hash(self.executable) != self.executable_sha256
-                or customization_snapshot() != self.configuration_sha256
+                or customization_snapshot(version=self.configuration_version) != self.configuration_sha256
                 or not self.cwd.is_dir() or not private_path(self.cwd)):
             raise AgentUnavailable('headless_executable_configuration_or_cwd_changed')
+        self.context_preflight()
+
+    def context_preflight(self):
         # The denied-tools tier receives only inline context. Never implicitly load
         # an unreviewed repository's rules, hooks, plugins or arbitrary local files.
         if next(self.cwd.iterdir(), None) is not None:
@@ -184,17 +206,32 @@ class AgyNative:
             if (parent / '.git').exists() or (parent / '.agents').exists():
                 raise AgentUnavailable('headless_inline_cwd_inherits_workspace')
 
+    def session_policy(self):
+        return POLICY
+
+    def extra_cli_args(self):
+        return []
+
+    def parse_result(self,stdout,stderr,returncode,session):
+        return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd)
+
+    def check_session(self, session):
+        from .agy_catalog import vendor_session
+        return vendor_session(session, self.cwd)
+
     def run(self, prompt, *, session=None, before_feed, capture_sink=None):
         self.preflight()
         if session is not None:
             from .agy_presence import busy
             if busy(session):
                 raise AgentUnavailable('headless_native_conversation_already_open')
+            self.check_session(session)
         if not isinstance(prompt, str) or not 0 < len(prompt.encode('utf8')) <= 32768:
             raise ValueError('headless_prompt_budget')
         argv = [str(self.executable), '--model', MODEL, '--input-format', 'stream-json',
                 '--output-format', 'stream-json', '--print-timeout', str(self.timeout) + 's',
-                '--disable-slash-commands', '--settings', json.dumps(POLICY, separators=(',', ':'))]
+                '--disable-slash-commands', '--settings', json.dumps(self.session_policy(), separators=(',', ':'))]
+        argv += self.extra_cli_args()
         if session is not None:
             if str(uuid.UUID(session)) != session:
                 raise ValueError('headless_conversation_uuid')
@@ -258,8 +295,7 @@ class AgyNative:
                 capture_sink(dict(stdout=bytes(buffers['stdout']).decode('utf8', errors='replace'),
                     stderr=bytes(buffers['stderr']).decode('utf8', errors='replace'),
                     returncode=child.returncode, native_process=identity))
-            result = parse_capture(bytes(buffers['stdout']), bytes(buffers['stderr']), child.returncode,
-                                   expected_session=session, cwd=self.cwd)
+            result = self.parse_result(bytes(buffers['stdout']),bytes(buffers['stderr']),child.returncode,session)
             result['native_process'] = identity
             return result
         finally:

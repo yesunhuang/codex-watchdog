@@ -78,11 +78,13 @@ def initialize(runtime, workspace, native, *, version):
     directory = runtime / KIND
     directory.mkdir(mode=0o700)
     generation = str(uuid.uuid4())
-    claim = dict(schema_version=1, agent_kind=KIND, generation=generation,
+    configuration_version=getattr(native,'configuration_version',1)
+    claim = dict(schema_version=configuration_version, agent_kind=KIND, generation=generation,
                  owner=owner_identity(), workspace=str(workspace), created_at=time.time(),
                  executable=str(native.executable), executable_sha256=native.executable_sha256,
                  cli_version=version, model=MODEL, policy_sha256=sha(encoded(POLICY).encode()),
-                 configuration_sha256=native.configuration_sha256, inline_cwd=str(native.cwd),
+                 configuration_sha256=native.configuration_sha256,
+                 configuration_snapshot_version=configuration_version,inline_cwd=str(native.cwd),
                  native_stdin_sha256=sha(user_message(BIND_PROMPT)))
     write_new(directory / 'bootstrap.claim.json', claim)
     result = native.run(BIND_PROMPT, before_feed=lambda child:
@@ -90,11 +92,17 @@ def initialize(runtime, workspace, native, *, version):
     write_new(directory / 'bootstrap.receipt.json', result)
     if result.get('outcome') != 'completed' or result.get('response', '').strip() != 'AGY_HEADLESS_BOUND':
         raise AgentUnavailable('headless_bootstrap_unverified_no_automatic_retry')
+    native.check_session(result['conversation_id'])
+    from .agy_catalog import directory_identity
     target = RelayTarget(KIND + ':' + sha((str(workspace) + '\0' + generation).encode())[:24],
                          result['conversation_id'], 'process_local', agent_kind=KIND,
                          owner_generation=generation)
     binding = dict(claim, runtime=str(runtime), target=target.to_dict(),
+                   workspace_identity=directory_identity(workspace),
+                   native_workspace_identity=directory_identity(native.cwd),
                    conversation_id=target.thread_id, original_gui_attach=False)
+    from .agy_catalog import reserve_session
+    reserve_session(binding)
     write_new(directory / 'binding.json', binding)
     HeadlessQueue(directory / 'queue.sqlite3', target).initialize()
     write_new(runtime / MARKER, dict(schema_version=1, agent_kind=KIND, target=target.to_dict()))
@@ -121,25 +129,39 @@ class HeadlessBackend:
         marker = require_runtime_kind(self.runtime, KIND)
         if marker.get('target') != self.target.to_dict():
             raise AgentUnavailable('headless_runtime_marker_target_changed')
-        if (self.binding.get('schema_version') != 1 or self.target.agent_kind != KIND
+        schema=self.binding.get('schema_version')
+        configuration_version=self.binding.get('configuration_snapshot_version',1)
+        if (type(schema) is not int or schema not in (1,2) or configuration_version!=schema
+                or self.target.agent_kind != KIND
                 or self.binding.get('agent_kind') != KIND
                 or self.binding.get('generation') != self.target.owner_generation
                 or self.binding.get('conversation_id') != self.target.thread_id
                 or self.binding.get('runtime') != str(self.runtime)
                 or self.binding.get('owner') != owner_identity()
-                or self.binding.get('model') != MODEL
-                or self.binding.get('policy_sha256') != sha(encoded(POLICY).encode())):
+                or self.binding.get('model') != MODEL):
             raise AgentUnavailable('headless_binding_identity_invalid')
-        self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
-                                self.binding['configuration_sha256'], self.binding['inline_cwd'])
+        if self.binding.get('tool_tier') is not None:
+            from .agy_workspace import WorkspaceNative,TIER
+            if schema!=2 or self.binding['tool_tier']!=TIER:
+                raise AgentUnavailable('headless_workspace_tier_unsupported')
+            self.native=WorkspaceNative(self.binding['executable'],self.binding['executable_sha256'],
+                self.binding['configuration_sha256'],self.binding['inline_cwd'],self.binding['workspace_grant'])
+        else:
+            self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
+                                    self.binding['configuration_sha256'], self.binding['inline_cwd'],
+                                    configuration_version=configuration_version)
+        if self.binding.get('policy_sha256')!=sha(encoded(self.native.session_policy()).encode()):
+            raise AgentUnavailable('headless_binding_policy_changed')
         self.queue = HeadlessQueue(self.directory / 'queue.sqlite3', self.target)
         self.local = threading.local()
         self.worker = None
         self._worker_lock = None
+        self._custody_lock = None
         self.stop = threading.Event()
         self.busy = False
         self.diagnostic_capture = False
         self.child_projection_writable = True
+        self._live_child = None
 
     def _check_paths(self):
         if require_runtime_kind(self.runtime, KIND).get('target') != self.target.to_dict():
@@ -151,8 +173,23 @@ class HeadlessBackend:
                 raise AgentUnavailable('headless_acl_changed')
         if read_json(self.binding_path, 32768) != self.binding or self.binding['owner'] != owner_identity():
             raise AgentUnavailable('headless_binding_changed')
+        from .agy_catalog import directory_identity
+        for field, path in (('workspace_identity', self.binding['workspace']),
+                            ('native_workspace_identity', self.binding['inline_cwd'])):
+            if field in self.binding and directory_identity(Path(path)) != self.binding[field]:
+                raise AgentUnavailable('headless_workspace_identity_changed')
 
     def _current_child_busy(self):
+        # An old optional projection may be corrupt or deliberately retained.
+        # Current custody comes from this worker's durably recorded live child,
+        # never from an unrelated occupied lock or historical JSON alone.
+        if self._live_child is not None:
+            try:
+                if process_identity(self._live_child['pid'])==self._live_child:
+                    return True
+            except (AgentUnavailable,OSError,ValueError,KeyError,TypeError):
+                pass
+            self._live_child=None
         path = safe_path(self.directory / 'native-child.json')
         if not path.exists():
             return False
@@ -183,8 +220,14 @@ class HeadlessBackend:
             return False
         try:
             current = (self.directory / 'worker.lock').lstat()
-            return (stat.S_ISREG(current.st_mode) and current.st_nlink == 1
-                    and os.path.samestat(os.fstat(handle.fileno()), current))
+            if not (stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                    and os.path.samestat(os.fstat(handle.fileno()), current)):
+                return False
+            custody=getattr(self._custody_lock,'_handle',None)
+            if custody is None or custody.closed:return False
+            from .agy_catalog import custody_path
+            current=custody_path(self.binding).lstat()
+            return stat.S_ISREG(current.st_mode) and current.st_nlink==1 and os.path.samestat(os.fstat(custody.fileno()),current)
         except (OSError, ValueError):
             return False
 
@@ -207,8 +250,15 @@ class HeadlessBackend:
         if for_admission:
             if not self._owns_lifetime(owner):
                 raise AgentUnavailable('headless_worker_lifetime_not_owned')
-            self.native.preflight()
-            if not self._current_child_busy():
+            if self.binding.get('tool_tier') is not None:
+                from .agy_workspace import require_native_acceptance
+                require_native_acceptance(self)
+            from .agy_handoff import paused
+            handed_off = paused(self)
+            if not handed_off:
+                self.native.preflight()
+                self.native.check_session(target.thread_id)
+            if not handed_off and not self._current_child_busy():
                 from .agy_presence import busy
                 if busy(target.thread_id):
                     raise AgentUnavailable('headless_native_conversation_already_open')
@@ -240,13 +290,24 @@ class HeadlessBackend:
     @contextmanager
     def own_worker(self):
         self._check_paths()
-        with FileLock(self.directory / 'worker.lock') as lifetime:
+        from .agy_catalog import reserve_session
+        custody=reserve_session(self.binding)
+        with FileLock(custody) as shared,FileLock(self.directory / 'worker.lock') as lifetime:
             with FileLock(self.directory / 'admission.lock'):
                 owner = dict(schema_version=1, target=self.target.to_dict(), owner=owner_identity(),
-                             process=process_identity(os.getpid()), worker_epoch=str(uuid.uuid4()), state='running')
+                             process=process_identity(os.getpid()), worker_epoch=str(uuid.uuid4()), state='running',
+                             custody_resource=str(custody))
                 InstructionStore._atomic_json(self.directory / 'owner.json', owner)
                 self.worker = owner
                 self._worker_lock = lifetime
+                self._custody_lock = shared
+                if self.binding.get('enrollment_native_process') is not None and not (self.directory/'handoff.json').exists():
+                    InstructionStore._atomic_json(self.directory/'handoff.json',dict(schema_version=1,
+                        target=self.target.to_dict(),owner=self.binding['owner'],
+                        request_id=self.binding['enrollment_request_id'],worker_epoch=owner['worker_epoch'],
+                        worker_process=owner['process'],phase='enrolled_interactive',
+                        requested_at=time.time(),interactive_process=self.binding['enrollment_native_process'],
+                        vendor_cursor=self.binding['enrollment_vendor_cursor']))
             try:
                 yield self
             finally:
@@ -256,30 +317,51 @@ class HeadlessBackend:
                 finally:
                     self.worker = None
                     self._worker_lock = None
+                    self._custody_lock = None
 
     def work_once(self, notifier):
         if self.worker is None or not self._owns_lifetime(self.worker):
             raise AgentUnavailable('headless_worker_not_owned')
         self._check_paths()
+        from .agy_handoff import paused
+        with FileLock(self.directory / 'admission.lock'):
+            if paused(self):
+                return dict(status='handoff_paused')
         if not self.queue.has_pending():
             return dict(status='idle')  # No binary hashing/native inspection on idle ticks.
+        if self.binding.get('tool_tier') is not None:
+            from .agy_workspace import require_native_acceptance
+            require_native_acceptance(self)
         if self._current_child_busy():
             return dict(status='native_child_still_live')  # No signal or old-input replay.
         from .agy_presence import busy
         if busy(self.target.thread_id):
             return dict(status='native_conversation_still_open')
         self.native.preflight()
+        self.native.check_session(self.target.thread_id)
         with FileLock(self.directory / 'admission.lock'):
+            if paused(self):
+                return dict(status='handoff_paused')
             work = self.queue.take()
+            if work is not None:
+                # The drain observer cannot mark ready in the claim->Popen gap.
+                self.busy = True
         if work is None:
             return dict(status='idle')
-        self.busy = True
         stdin_sha256 = None
         try:
             if not 0 <= time.time() - work['admitted'] < 72 * 3600:
                 raise AgentUnavailable('headless_source_expired')
             prefix = ('WatchDog headless text-only input. Do not use tools, read local files, '
                       'modify repositories or execute commands. Answer using only this text.\n\n')
+            if self.binding.get('tool_tier') is not None:
+                from .agy_workspace import command
+                prefix=('WatchDog input for this explicitly authorized workspace coding tier. '
+                    'Read/edit only this project under its pinned scope. Do not change Git, '
+                    'permissions, settings, hooks, credentials, or run unapproved commands. '
+                    'Do not retry a denied command outside the sandbox. Report denials as '
+                    'incomplete. The only permitted test command is exactly:\n'
+                    +command(self.binding['workspace_grant'])+'\n\n')
             native_prompt = prefix + work['prompt']
             stdin_sha256 = sha(user_message(native_prompt))
             attempts = self.directory / 'native-attempts'
@@ -301,12 +383,17 @@ class HeadlessBackend:
                 if self.child_projection_writable:
                     InstructionStore._atomic_json(self.directory / 'native-child.json', child)
                 write_new(attempts / (attempt_key + '.process.json'), child)
+                self._live_child=dict(child)
             def capture_sink(capture):
                 directory = self.directory / 'diagnostic-captures'
                 directory.mkdir(mode=0o700, exist_ok=True)
                 write_new(directory / (sha(work['input_id'].encode()) + '.json'), capture)
             result = self.native.run(native_prompt, session=self.target.thread_id, before_feed=before_feed,
                                      capture_sink=capture_sink if self.diagnostic_capture else None)
+            if result.get('outcome')=='completed' and self.binding.get('tool_tier') is not None:
+                self._check_paths()
+                from .agy_workspace import require_native_acceptance
+                require_native_acceptance(self)
         except Exception as error:
             result = dict(outcome='uncertain', reason=type(error).__name__)
         finally:
@@ -357,12 +444,25 @@ class HeadlessBackend:
             # exact upstream advertisement. Unknown/non-FF changes are explained,
             # never automatically pulled or treated as a Git-write authorization.
             oid = observation.upstream_oid
+            if self.binding.get('tool_tier') is not None:
+                from .agy_workspace import require_native_acceptance
+                require_native_acceptance(self)
             prompt = ('A newly advertised upstream Git tip was observed in your explicitly '
                       'bound workspace. Explain the update status using only this metadata. '
                       'No repository read, fetch, merge or other tool is authorized.\n' +
                       encoded(dict(branch=observation.branch, upstream=observation.upstream,
                                    head_oid=observation.head_oid, upstream_oid=oid,
                                    topology=observation.topology)))
+            if self.binding.get('tool_tier') is not None:
+                prompt=('A NEW independent upstream Git event was observed for this project. '
+                    'Do not retry any previously denied action. Read the current README.md '
+                    'and the live project to identify a new actionable code task. If present, '
+                    'perform that bounded code task and run the one permitted test; otherwise '
+                    'report the review findings. Do not fetch, '
+                    'pull, merge, stage, commit or push; Git changes remain Codex-owned. '
+                    'If the task requires unavailable upstream content, report that limit.\n'
+                    +encoded(dict(branch=observation.branch,upstream=observation.upstream,
+                        head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
             status = self.queue.enqueue(self.queue.git_input_id(oid), prompt, 'git', oid=oid)
             InstructionStore._atomic_json(path, current)
             return dict(status=status, upstream_oid=oid, target=self.target.to_dict())
