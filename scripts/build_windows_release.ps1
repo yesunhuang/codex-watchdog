@@ -160,6 +160,7 @@ try {
     New-Item -ItemType Directory -Path $packageDocs -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repoRoot "docs\antigravity-observer.md") -Destination $packageDocs
     Copy-Item -LiteralPath (Join-Path $repoRoot "docs\antigravity-headless.md") -Destination $packageDocs
+    Copy-Item -LiteralPath (Join-Path $repoRoot "docs\antigravity-parity.md") -Destination $packageDocs
     foreach ($name in @("PLATFORM_SUPPORT.md", "AUTOMATIC_REMOTE_HANDOFF.md", "FEISHU_LARK.md", "MESSAGING_SETUP.md", "SETUP.md", "ONEBOT_QQ.md", "ONEBOT_REUSE.md", "SESSION_BINDING.md", "SESSION_ACCESS.md", "NOTIFICATION_RECEIPTS.md", "NOTIFICATION_RETENTION.md", "SESSION_ACTIVITY.md")) {
         Copy-Item -LiteralPath (Join-Path $repoRoot "docs\$name") -Destination $packageDocs
     }

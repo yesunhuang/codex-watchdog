@@ -50,6 +50,7 @@ foreach ($receiptGuidePhrase in @("notification-receipts-export", "--runtime", "
 
 foreach ($guideCheck in @(
     @{ Name = "antigravity-headless.md"; Phrases = @("agy-headless-init", "inline text only", "separate official Antigravity CLI") },
+    @{ Name = "antigravity-parity.md"; Phrases = @("agy-headless-enroll", "request-review", "AppContainer") },
     @{ Name = "NOTIFICATION_RETENTION.md"; Phrases = @("notification-retention-prepare", "--runtime", "--projection", "--quiescence", "caller_native_receipt_not_independent_census") },
     @{ Name = "SESSION_ACTIVITY.md"; Phrases = @("72 hours", "last four", "exact Codex session", "one Hello") }
 )) {

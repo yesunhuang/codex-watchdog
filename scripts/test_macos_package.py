@@ -38,7 +38,7 @@ def main() -> None:
     assert manifest["source_commit"] == subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     allowed = {"codex-watchdog", "watchdog-macos.sh", "setup-slack-relay-macos.sh", "LICENSE",
-               "Install and Start Codex WatchDog.command", "antigravity-headless.md",
+               "Install and Start Codex WatchDog.command", "antigravity-headless.md", "antigravity-parity.md",
                "MACOS_PACKAGE.md", "FEISHU_LARK.md", "MESSAGING_SETUP.md", "SETUP.md", "ONEBOT_QQ.md", "ONEBOT_REUSE.md", "SESSION_BINDING.md", "SESSION_ACCESS.md", "NOTIFICATION_RECEIPTS.md", "NOTIFICATION_RETENTION.md", "SESSION_ACTIVITY.md", "PLATFORM_SUPPORT.md", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES/README.md",
                "THIRD_PARTY_LICENSES/inventory.json"}
     inventory = json.loads((package / "THIRD_PARTY_LICENSES/inventory.json").read_text())
