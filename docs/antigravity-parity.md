@@ -175,6 +175,32 @@ creation and inherited child-window display. Detachment does not establish
 reboot, logoff or pre-login persistence; status must verify the current worker.
 Restart preserves terminal receipts and does not replay uncertain or completed work.
 
+### Pinned native executable updates
+
+Managed CLI children set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in their own filtered
+environment, using the vendor's [documented updater switch](https://antigravity.google/docs/cli/troubleshooting#resolve-self-updater-locks-and-failures).
+This does not change the user's shell profile or normal CLI updater. A changed
+executable still refuses before an input claim; a saved acceptance receipt alone
+does not prove that the current executable still matches its pin.
+
+If the vendor updater retained the exact previously approved bytes, an operator
+may copy those bytes into an operator-owned private location, stop the managed
+worker normally, and explicitly run:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-relink-native --executable <identical-approved-copy> --registry <existing-registry>
+```
+
+This relocates the executable path only. It requires the identical approved hash
+and version, unchanged configuration and accepted coding scope, stopped worker,
+positive old-process absence, returned handoff and idle native conversation.
+It takes shared custody and worker locks, saves the old binding before the one
+version query, and updates the registry with the prior binding hash. UUID,
+generation, native history, grants, queues and old uncertainty are preserved.
+A successful identical repeat makes no additional CLI call. An incomplete claim
+or missing completion receipt refuses and remains available for inspection.
+Different executable bytes require independent acceptance, not this command.
+
 The vendor documents [full-ID resume](https://antigravity.google/docs/cli/commands/resume/),
 [headless soft-denial behavior](https://antigravity.google/docs/cli/headless/),
 [permission precedence](https://antigravity.google/docs/permissions/) and

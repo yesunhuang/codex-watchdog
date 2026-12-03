@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from .agent_dispatch import AgentDispatcher, AgentUnavailable
 from .agy_headless import HeadlessBackend, initialize
-from .agy_native import AgyNative, customization_snapshot, MODEL
+from .agy_native import AgyNative, customization_snapshot, MODEL, child_environment
 from .antigravity_windows import signed_by
 from .models import utc_now
 from .storage import InstructionStore, StoreBusyError
@@ -146,7 +146,7 @@ def run(args):
             if os.name == 'nt':
                 signed_by(native.executable, 'Google LLC')
             version = subprocess.run([str(native.executable), '--version'], shell=False,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, env=child_environment(),
                 **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
             if version.returncode != 0 or version.stderr or len(version.stdout) > 1024:
                 raise AgentUnavailable('headless_cli_version_unverified')
@@ -194,6 +194,15 @@ def run(args):
                 except Exception as error:
                     from .agy_catalog import reason
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-update-grant')
+            elif args.command == 'agy-headless-relink-native':
+                from .agy_native_relink import relink
+                from .agy_catalog import register,reason
+                result=relink(backend,args.executable)
+                try:
+                    result['registry']=register(HeadlessBackend(args.runtime),path=args.registry,
+                        previous_binding_sha256=result['previous_binding_sha256'])
+                except Exception as error:
+                    result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-relink-native')
             elif args.command in ('agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return'):
                 from .agy_handoff import request, attach, give_back
                 action = {'agy-headless-handoff':request,'agy-headless-attach':attach,'agy-headless-return':give_back}[args.command]

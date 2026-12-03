@@ -24,6 +24,9 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'private_path', lambda path: True)
     from codex_watchdog import agy_catalog
     monkeypatch.setattr(agy_catalog, 'private_path', lambda path: True)
+    # Synthetic sessions must not reserve custody in the real user's catalog.
+    # Canonical per-test paths also avoid hosted HOME/LOCALAPPDATA aliases.
+    monkeypatch.setattr(agy_catalog, 'registry_path', lambda: tmp_path.resolve()/'catalog/targets.sqlite3')
     from codex_watchdog import agy_handoff
     for reader in (agy_catalog, agy_handoff):
         monkeypatch.setattr(reader, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))

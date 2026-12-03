@@ -11,7 +11,9 @@ import tempfile
 def main():
     repository = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="watchdog-source-tests-") as temporary:
-        root = Path(temporary)
+        # macOS tempfile paths may start with the /var -> /private/var alias.
+        # Give fixtures canonical inputs; retain the production path guards.
+        root = Path(temporary).resolve()
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("CODEX_WATCHDOG_", "PYTHON", "XDG_"))
                        and key not in ("CODEX_HOME", "VIRTUAL_ENV")}
@@ -24,7 +26,7 @@ def main():
         # individual tests can explicitly select their own fixture Codex home.
         # Match CI's explicit UTF-8 mode after removing inherited Python options.
         # Parent -X utf8 is not inherited by the child interpreter.
-        environment.update(HOME=temporary, USERPROFILE=temporary,
+        environment.update(HOME=str(root), USERPROFILE=str(root),
             APPDATA=str(root / "app"), LOCALAPPDATA=str(root / "local"),
             XDG_CONFIG_HOME=str(root / "config"), XDG_STATE_HOME=str(root / "state"),
             GIT_CONFIG_GLOBAL=str(root / "gitconfig"),

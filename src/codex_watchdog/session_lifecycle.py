@@ -101,7 +101,8 @@ class SessionLifecycle:
                 fallback = options.chat_id if provider == "lark" else options.destination
                 thread_store = getattr(self.notifier, provider + "_thread_store")
             try:
-                destination = SessionRoutes(thread_store, provider=provider, scope=scope).destination(workspace.session_id) or fallback
+                route_target = getattr(workspace, 'relay_target', None) if provider == 'slack' else None
+                destination = SessionRoutes(thread_store, provider=provider, scope=scope).destination(route_target or workspace.session_id) or fallback
                 route = sha256_text(json.dumps(dict(session_id=workspace.session_id,
                     provider=provider, scope=scope, destination=destination), sort_keys=True))
                 if self._store().claim_hello(workspace.session_id, provider, scope, route):

@@ -12,7 +12,7 @@ import uuid
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import exact_uuid, vendor_session, worker_owner
-from .agy_native import POLICY, MODEL, ENV_KEYS, process_identity
+from .agy_native import POLICY, MODEL, process_identity
 from .agy_presence import busy
 from .antigravity_hook import read_json
 from .storage import FileLock, InstructionStore
@@ -152,8 +152,9 @@ def attach(backend, *, worker_epoch, request_id):
         # reissues interactive_starting or assumes an absent projection is idle.
         value=dict(value,phase='interactive_starting',interactive_claimed_at=time.time())
         InstructionStore._atomic_json(backend.directory/'handoff.json',value)
+        from .agy_native import child_environment
         child=subprocess.Popen(interactive_argv(backend),shell=False,cwd=backend.binding['inline_cwd'],
-            env={key:item for key,item in os.environ.items() if key.casefold() in ENV_KEYS})
+            env=child_environment())
         value=dict(value,phase='interactive',interactive_process=process_identity(child.pid))
         InstructionStore._atomic_json(backend.directory/'handoff.json',value)
     code=child.wait()

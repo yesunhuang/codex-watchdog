@@ -28,6 +28,14 @@ ENV_KEYS = frozenset(name.casefold() for name in (
     'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'))
 
 
+def child_environment():
+    environment = {key: value for key, value in os.environ.items() if key.casefold() in ENV_KEYS}
+    # The operator approved exact executable bytes. Prevent this managed child
+    # from changing them; do not alter the user's normal CLI/update settings.
+    environment['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
+    return environment
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -236,7 +244,7 @@ class AgyNative:
             if str(uuid.UUID(session)) != session:
                 raise ValueError('headless_conversation_uuid')
             argv += ['--conversation', session]
-        environment = {key: value for key, value in os.environ.items() if key.casefold() in ENV_KEYS}
+        environment = child_environment()
         options = dict(cwd=str(self.cwd), env=environment, shell=False, stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if os.name == 'nt':

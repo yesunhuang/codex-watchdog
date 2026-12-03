@@ -3,7 +3,8 @@
 Routes are scoped to (provider, scope) so two relay configurations never share
 route state.  All mutations happen in a single FileLock-protected SQLite
 transaction reusing the existing ReplyTickets journal; no new daemon, table, or
-schema version bump is required.
+database schema bump is required. Headless route records use version 2 to pin
+the complete target; existing Codex records keep their version 1 format.
 """
 from __future__ import annotations
 
@@ -90,11 +91,51 @@ class SessionRoutes:
     @staticmethod
     def _schema(entry, error):
         if (not isinstance(entry, dict) or type(entry.get("schema_version")) is not int
-                or entry["schema_version"] != _SCHEMA_VERSION):
+                or entry["schema_version"] not in (_SCHEMA_VERSION, 2)):
             raise ValueError(error)
 
-    def _validate_route(self, entry, canonical):
+    def _check_target(self, target):
+        from .agent_runtime import require_runtime_kind
+        if target.agent_kind not in ('codex', 'agy-headless'):
+            raise ValueError('session_route_agent_kind_unsupported')
+        marker = require_runtime_kind(self.thread_store.runtime, target.agent_kind)
+        if target.agent_kind == 'agy-headless':
+            from .antigravity_hook import read_json
+            from .agy_headless import owner_identity
+            if self.provider != 'slack' or marker.get('target') != target.to_dict():
+                raise ValueError('session_route_target_mismatch')
+            binding = read_json(self.thread_store.runtime / 'agy-headless/binding.json', 32768)
+            if (binding.get('target') != target.to_dict() or binding.get('owner') != owner_identity()
+                    or binding.get('generation') != target.owner_generation):
+                raise ValueError('session_route_binding_mismatch')
+            return binding
+        return None
+
+    def _typed_target(self, entry):
+        if entry['schema_version'] != 2:
+            return None
+        target = RelayTarget.from_dict(entry.get('target'))
+        if target.agent_kind != 'agy-headless' or target.thread_id != entry.get('thread_id'):
+            raise ValueError('session_route_target_mismatch')
+        self._check_target(target)
+        return target
+
+    def _validate_route(self, entry, canonical, expected_target=None):
         self._schema(entry, "session_route_schema_invalid")
+        stored_target = self._typed_target(entry)
+        if stored_target is not None and stored_target != expected_target:
+            raise ValueError('session_route_target_mismatch')
+        if stored_target is None and expected_target is not None and expected_target.agent_kind == 'agy-headless':
+            # Released 3.1 had one immutable bootstrap target per isolated runtime.
+            # Read its compatible route in place; do not migrate/re-pin on lookup.
+            from .antigravity_hook import read_json
+            binding = self._check_target(expected_target)
+            if binding.get('schema_version') != 1:
+                raise ValueError('session_route_legacy_target_unverified')
+            claim = read_json(self.thread_store.runtime / 'agy-headless/bootstrap.claim.json', 32768)
+            if (claim.get('generation') != expected_target.owner_generation
+                    or claim.get('owner') != binding.get('owner')):
+                raise ValueError('session_route_legacy_target_unverified')
         if (entry.get("provider") != self.provider or entry.get("scope") != self.scope
                 or entry.get("thread_id") != canonical):
             raise ValueError("session_route_identity_mismatch")
@@ -106,6 +147,7 @@ class SessionRoutes:
 
     def _validate_command(self, entry):
         self._schema(entry, "route_command_schema_invalid")
+        self._typed_target(entry)
         if (not isinstance(entry.get("text_hash"), str)
                 or re.fullmatch(r"[0-9a-f]{64}", entry["text_hash"]) is None
                 or not valid_slack_user_id(entry.get("user_id"))
@@ -137,7 +179,13 @@ class SessionRoutes:
 
     def destination(self, thread_id: str) -> Optional[str]:
         """Return the bound destination channel ID for a Codex thread, or None."""
-        canonical = _canonical_uuid(thread_id)
+        expected_target = thread_id if isinstance(thread_id, RelayTarget) else None
+        if expected_target is not None:
+            self._check_target(expected_target)
+        else:
+            from .agent_runtime import require_runtime_kind
+            require_runtime_kind(self.thread_store.runtime, 'codex')
+        canonical = _canonical_uuid(expected_target.thread_id if expected_target else thread_id)
         if canonical is None:
             raise ValueError("session_routes_thread_id_invalid")
         route_key = self._route_key(canonical)
@@ -146,7 +194,7 @@ class SessionRoutes:
             entry = journal.get(db, _KIND_ROUTES, route_key)
         if entry is None:
             return None
-        self._validate_route(entry, canonical)
+        self._validate_route(entry, canonical, expected_target)
         return entry["destination"]
 
     def command_source(self, event_key: str, channel_id: str, parent_ts: str):
@@ -210,6 +258,8 @@ class SessionRoutes:
                 raise ValueError("route_source_identity_mismatch")
 
             target = RelayTarget.from_dict(entry["target"])
+            self._check_target(target)
+            target_fields = dict(schema_version=2, target=target.to_dict()) if target.agent_kind == 'agy-headless' else {}
             thread_id = target.thread_id
             canonical_tid = _canonical_uuid(thread_id)
             if canonical_tid is None:
@@ -284,7 +334,7 @@ class SessionRoutes:
             # Validate existing route schema before overwriting; stale check
             existing_route = journal.get(db, _KIND_ROUTES, route_key)
             if existing_route is not None:
-                self._validate_route(existing_route, canonical_tid)
+                self._validate_route(existing_route, canonical_tid, target)
                 last_ts = existing_route["last_command_ts"]
                 if Decimal(command_ts) <= Decimal(last_ts):
                     stale_entry = {
@@ -300,6 +350,7 @@ class SessionRoutes:
                         "stale": True,
                         "created_at": utc_now(),
                     }
+                    stale_entry.update(target_fields)
                     journal.put(db, _KIND_COMMANDS, command_key, stale_entry)
                     journal.put(db, "route_messages", message_digest, message_receipt)
                     return {
@@ -314,7 +365,8 @@ class SessionRoutes:
                 raise ValueError("route_source_closed")
 
             # Upsert route for bind or tombstone for unbind (preserves last_command_ts)
-            route_entry = {
+            route_entry = dict(existing_route or {})
+            route_entry.update({
                 "schema_version": _SCHEMA_VERSION,
                 "provider": self.provider,
                 "scope": self.scope,
@@ -322,7 +374,8 @@ class SessionRoutes:
                 "destination": destination,
                 "last_command_ts": command_ts,
                 "created_at": utc_now(),
-            }
+            })
+            route_entry.update(target_fields)
             journal.put(db, _KIND_ROUTES, route_key, route_entry)
 
             # Persist command receipt (no raw text)
@@ -338,6 +391,7 @@ class SessionRoutes:
                 "ack_claimed": False,
                 "created_at": utc_now(),
             }
+            cmd_entry.update(target_fields)
             journal.put(db, _KIND_COMMANDS, command_key, cmd_entry)
             journal.put(db, "route_messages", message_digest, message_receipt)
 
@@ -385,7 +439,8 @@ class SessionRoutes:
             route = journal.get(db, _KIND_ROUTES, route_key)
             if route is None:
                 return None
-            self._validate_route(route, canonical_tid)
+            command_target = self._typed_target(entry)
+            self._validate_route(route, canonical_tid, command_target)
             if (route.get("last_command_ts") != command_ts
                     or route.get("destination") != destination
                     or route.get("thread_id") != canonical_tid):
@@ -402,6 +457,10 @@ class SessionRoutes:
                 return None
             if target.thread_id != canonical_tid:
                 return None
+            if command_target is not None and target != command_target:
+                return None
+            self._check_target(target)
+            self._validate_route(route, canonical_tid, target)
 
             # Stable fingerprint derived from scope + event key (namespace-safe)
             fingerprint = sha256_text(f"hello\0{self.scope}\0{event_key}")

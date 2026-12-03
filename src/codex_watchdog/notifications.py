@@ -1124,7 +1124,7 @@ class EnvironmentNotifier:
                     provider="slack",
                     scope=self.config.slack_channel_id,
                 )
-                bound_channel = routes.destination(relay_target.thread_id)
+                bound_channel = routes.destination(relay_target)
             target_channel = bound_channel or self.config.slack_channel_id
             payload = {"channel": target_channel, "text": relay_text,
                        "unfurl_links": False, "unfurl_media": False}

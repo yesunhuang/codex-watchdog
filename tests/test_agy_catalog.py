@@ -72,6 +72,33 @@ def test_vendor_lookup_keeps_indexed_work_with_large_unrelated_history(vendor):
     assert catalog.vendor_session(session,cwd,database=path)['indexed_exact_lookup']
 
 
+@pytest.mark.parametrize('plan_style',['old_sqlite','scan','automatic','other_column','extra_node'])
+def test_vendor_plan_compatibility_keeps_exact_indexed_equality(vendor,monkeypatch,plan_style):
+    from contextlib import contextmanager
+    original=catalog.readonly_database
+    @contextmanager
+    def database(path):
+        with original(path) as db:
+            class Connection:
+                def execute(self,query,parameters):
+                    result=db.execute(query,parameters)
+                    if not query.startswith('EXPLAIN'):return result
+                    rows=result.fetchall();detail=rows[0][-1]
+                    if plan_style=='old_sqlite':detail=detail.replace('SEARCH conversation_summaries','SEARCH TABLE conversation_summaries')
+                    elif plan_style=='scan':detail='SCAN conversation_summaries'
+                    elif plan_style=='automatic':detail='SEARCH conversation_summaries USING AUTOMATIC INDEX (conversation_id=?)'
+                    elif plan_style=='other_column':detail=detail.replace('conversation_id=?','title=?')
+                    rows=[(*rows[0][:-1],detail)]
+                    if plan_style=='extra_node':rows*=2
+                    return type('Result',(),{'fetchall':lambda self:rows})()
+            yield Connection()
+    monkeypatch.setattr(catalog,'readonly_database',database)
+    path,session,cwd=vendor
+    if plan_style=='old_sqlite':assert catalog.vendor_session(session,cwd,database=path)['indexed_exact_lookup']
+    else:
+        with pytest.raises(AgentUnavailable,match='index_unavailable'):catalog.vendor_session(session,cwd,database=path)
+
+
 def test_unregistered_list_does_not_create_any_state(tmp_path):
     path=tmp_path/'missing.sqlite3'
     assert catalog.list_sessions(path=path)==dict(schema_version=1,sessions=[],next_cursor=None)

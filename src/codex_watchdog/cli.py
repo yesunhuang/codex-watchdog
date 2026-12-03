@@ -99,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     agy_grant.add_argument('--workspace-grant',type=_path,required=True)
     agy_grant.add_argument('--acceptance',type=_path,required=True,help='private bounded native evidence descriptor')
     agy_grant.add_argument('--registry',type=_path)
+    agy_relink=commands.add_parser('agy-headless-relink-native',help='relocate identical approved CLI bytes under a stopped owner; never re-pin')
+    agy_relink.add_argument('--executable',type=_path,required=True)
+    agy_relink.add_argument('--registry',type=_path)
     for name in ('agy-headless-status', 'agy-headless-show', 'agy-headless-list', 'agy-headless-register',
                  'agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return', 'agy-headless-config-status',
                  'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):

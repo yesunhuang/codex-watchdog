@@ -5,6 +5,7 @@ RPC. Unknown vendor metadata is a target-specific refusal, never a new session.
 """
 from contextlib import contextmanager
 import json
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -65,7 +66,11 @@ def vendor_session(session, cwd, *, database=None):
              'last_user_input_step_index,app_data_dir FROM conversation_summaries WHERE conversation_id=?')
     with readonly_database(database) as db:
         plan = db.execute('EXPLAIN QUERY PLAN ' + query, (session,)).fetchall()
-        if len(plan) != 1 or 'SEARCH conversation_summaries USING INDEX' not in plan[0][-1]:
+        # SQLite before 3.24 includes TABLE in this exact indexed equality plan.
+        # Keep refusing scans, automatic indexes, extra nodes and other terms.
+        if len(plan) != 1 or re.fullmatch(
+                r'SEARCH (?:TABLE )?conversation_summaries USING INDEX [^ ]+ \(conversation_id=\?\)',
+                plan[0][-1]) is None:
             raise AgentUnavailable('headless_vendor_index_unavailable')
         row = db.execute(query, (session,)).fetchone()
     if row is None:
