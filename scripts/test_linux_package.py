@@ -109,7 +109,7 @@ def validate_archive(package: Path) -> dict:
     assert manifest["platform"] == "linux" and manifest["architecture"] == architecture
     assert manifest["schema_version"] == 1 and len(manifest["source_commit"]) == 40
     allowed = {"codex-watchdog", "LICENSE", "LINUX_PACKAGE.md", "FEISHU_LARK.md", "MESSAGING_SETUP.md", "SETUP.md", "ONEBOT_QQ.md", "ONEBOT_REUSE.md", "SESSION_BINDING.md", "SESSION_ACCESS.md", "NOTIFICATION_RECEIPTS.md", "NOTIFICATION_RETENTION.md", "SESSION_ACTIVITY.md", "PLATFORM_SUPPORT.md", "THIRD_PARTY_NOTICES.md",
-               "THIRD_PARTY_LICENSES/README.md", "THIRD_PARTY_LICENSES/inventory.json"}
+               "THIRD_PARTY_LICENSES/README.md", "THIRD_PARTY_LICENSES/inventory.json", "antigravity-headless.md"}
     inventory = json.loads((package / "THIRD_PARTY_LICENSES/inventory.json").read_text())
     assert inventory["schema_version"] == 1
     packages = {item["name"] for item in inventory["packages"]}
