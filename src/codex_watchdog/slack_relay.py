@@ -386,6 +386,9 @@ class SlackReplyRelay(ExactThreadRelay):
             return SlackReplyResult("ignored_unknown_thread")
         if mapping.target.agent_kind == 'google_antigravity_vscode':
             return SlackReplyResult('ignored_unsupported_agent', mapping.target.workspace_id)
+        accepts = getattr(self.queue_dispatcher, 'accepts_target', None)
+        if accepts is not None and not accepts(mapping.target):
+            return SlackReplyResult('ignored_unsupported_agent', mapping.target.workspace_id)
 
         stable_event_id = self._event_key(event, event_id)
         if text.strip().split(None, 1)[0].lower() == "bot":

@@ -224,6 +224,9 @@ def native_reply_guarded(method):
         from .control_context import effect_guard
         from .control_state import ControlError
         target = mapping.target
+        accepts = getattr(self.queue_dispatcher, 'accepts_target', None)
+        if accepts is not None and not accepts(target):
+            return ReplyResult('ignored_unsupported_agent', target.workspace_id)
         if target.agent_kind != "codex":
             # No Google target may fall through to Codex's owner/queue protocol.
             from .agent_dispatch import AgentUnavailable

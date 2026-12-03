@@ -95,6 +95,24 @@ def test_wrong_generation_refused_before_claim(backend):
         assert backend.queue.summary() == {}
 
 
+def test_mislabeled_codex_target_cannot_reach_remote_control_or_burn_ticket(backend):
+    from codex_watchdog.relay import RelayTarget
+    channel,user='C12345678','U12345678'
+    parent='%.6f'%(time.time()-2)
+    remote=SimpleNamespace(probe=lambda *args,**kwargs:pytest.fail('wrong-agent remote dispatch'))
+    relay=SlackReplyRelay(backend.runtime,bot_token='xoxb-fixture',app_token='xapp-fixture',
+        channel_id=channel,allowed_user_ids=(user,),queue_dispatcher=AgentDispatcher(None,backend),remote_ssh_adapter=remote)
+    wrong=RelayTarget(backend.target.workspace_id,backend.target.thread_id,'remote_ssh',
+        'ssh-remote+fixture','/fixture','a'*32)
+    relay.thread_store.record_thread(channel,parent,wrong,'a'*64)
+    event=dict(type='message',user=user,channel=channel,thread_ts=parent,
+               ts='%.6f'%(time.time()-1),client_msg_id=str(uuid.uuid4()),text='new input')
+    with backend.own_worker():
+        assert relay.handle_message(event).status=='ignored_unsupported_agent'
+        assert relay.thread_store.lookup_thread(channel,parent) is not None
+        assert backend.queue.summary()=={}
+
+
 def test_post_claim_failure_is_not_replayed_and_independent_turn_progresses(backend):
     calls = []
     def native(prompt, **kwargs):

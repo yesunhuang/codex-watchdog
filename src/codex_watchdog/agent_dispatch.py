@@ -16,6 +16,11 @@ class AgentDispatcher:
             raise AgentUnavailable("unsupported_agent_kind")
         return self.headless.admission_guard(target)
 
+    def accepts_target(self, target):
+        if target.agent_kind == 'codex':
+            return self.codex is not None
+        return target.agent_kind == 'agy-headless' and target == self.headless.target
+
     def dispatch_target(self, target, instruction_id, prompt, source):
         if target.agent_kind != "agy-headless":
             raise AgentUnavailable("unsupported_agent_kind")
