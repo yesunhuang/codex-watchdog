@@ -19,6 +19,8 @@ EXECUTABLE_CONTEXT = frozenset(('.mcp.json','.agents/hooks.json','.agents/settin
     '.gemini/mcp_config.json','.claude/settings.json','.claude/settings.local.json','.claude/mcp.json'))
 PROTECTED_PARTS = frozenset(('.git','.codex-watchdog','.netrc','.git-credentials','.agents','.gemini',
     '.claude','agents.md','gemini.md','claude.md','.gitattributes','.gitmodules','.mcp.json','.vscode'))
+# Native stream-json CommandLine evidence clips commands longer than 512 chars.
+MAX_NATIVE_COMMAND_CHARS = 512
 
 
 def unambiguous_parts(parts):
@@ -135,7 +137,7 @@ def git_commands(grant):
         commit=prefix+'-c '+quote('user.name='+git['author_name'])+' -c '+quote('user.email='+git['author_email'])
             +' commit -m '+quote(git['commit_message'])+' --only -- '+paths,
         push=prefix+'push origin main',last_commit=prefix+'log -1 --format=fuller --stat')
-    if any(len(item)>4096 for item in result.values()):raise AgentUnavailable('headless_project_command_budget')
+    if any(len(item)>MAX_NATIVE_COMMAND_CHARS for item in result.values()):raise AgentUnavailable('headless_project_command_budget')
     return result
 
 

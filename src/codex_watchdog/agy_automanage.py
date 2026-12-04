@@ -15,7 +15,7 @@ import uuid
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import vendor_session,reserve_session,register,exact_uuid
 from .agy_headless import HeadlessBackend,write_new
-from .agy_native import process_identity,sha
+from .agy_native import process_identity,sha,MODEL
 from .agy_queue import encoded
 from .agy_workspace import WorkspaceNative
 from .agy_workspace_authority import consent,require
@@ -25,10 +25,12 @@ from .storage import FileLock,InstructionStore
 
 
 class WorkspaceIdentityNative(WorkspaceNative):
-    def parse_result(self,stdout,stderr,returncode,session):
+    def parse_result(self,stdout,stderr,returncode,session,*,expected_model=MODEL,allow_vendor_default=False):
+        if allow_vendor_default:
+            raise AgentUnavailable('headless_coding_attempt_model_not_authorized')
         from .agy_native import parse_capture
         result=parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,
-            expected_permission_mode='request-review')
+            expected_permission_mode='request-review',expected_model=expected_model)
         if result['outcome']=='completed':result['coding_tools']=[]  # The text parser rejected every tool event.
         return result
 

@@ -7,6 +7,28 @@ import pytest
 from codex_watchdog.agy_native import parse_capture, MODEL, MAX_NATIVE_EVENTS
 
 
+def test_explicit_per_attempt_model_is_validated_without_loosening_legacy_default():
+    session = str(uuid.uuid4())
+    rows = stream(session)
+    rows[0]['init']['model'] = 'gemini-4-carbon-medium'
+    assert parse(rows, expected_session=session, expected_model='gemini-4-carbon-medium')['outcome'] == 'completed'
+    assert parse(rows, expected_session=session)['outcome'] == 'uncertain'
+    rows[0]['init']['model'] = MODEL
+    assert parse(rows, expected_model='gemini-4-carbon-medium')['outcome'] == 'uncertain'
+
+
+@pytest.mark.parametrize('model', [None,'','auto','latest','default','gemini-auto','gemini-latest',
+    'gemini-default','gemini-4-carbon-medium\n','gemini-4-carbon-medium --other','claude-opus-5-5'])
+def test_invalid_attempt_model_refuses_before_any_native_child(tmp_path, monkeypatch, model):
+    import subprocess
+    from codex_watchdog.agy_native import AgyNative
+    from codex_watchdog.agent_dispatch import AgentUnavailable
+    native = AgyNative(tmp_path/'native', 'unused', 'unused', tmp_path)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('unexpected native process'))
+    with pytest.raises(AgentUnavailable, match='exact_attempt_model_required'):
+        native.run('fixture', before_feed=lambda _: None, expected_model=model)
+
+
 def stream(session):
     return [dict(event='init', conversation_id=session, init=dict(model=MODEL, permission_mode='strict')),
             dict(event='step_update', step_update=dict(conversation_id=session, step_index=0,

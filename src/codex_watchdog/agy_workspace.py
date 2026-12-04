@@ -225,8 +225,19 @@ class WorkspaceNative(AgyNative):
             value.update(GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
         return value
 
-    def parse_result(self,stdout,stderr,returncode,session):
+    def attempt_preflight(self, expected_model, *, allow_vendor_default=False):
+        if allow_vendor_default:
+            raise AgentUnavailable('headless_coding_attempt_model_not_authorized')
+        super().attempt_preflight(expected_model, allow_vendor_default=False)
+        # Legacy coding qualification remains exact. A text-only parser change
+        # cannot extend an existing model-specific tool grant to another model.
+        if expected_model != self.grant['model']:
+            raise AgentUnavailable('headless_coding_attempt_model_not_authorized')
+
+    def parse_result(self,stdout,stderr,returncode,session,*,expected_model=MODEL,allow_vendor_default=False):
+        if allow_vendor_default:
+            raise AgentUnavailable('headless_coding_attempt_model_not_authorized')
         if self.grant.get('policy_version') not in (2,3):
-            return super().parse_result(stdout,stderr,returncode,session)
+            return super().parse_result(stdout,stderr,returncode,session,expected_model=expected_model)
         from .agy_coding_result import parse_capture
         return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,grant=self.grant)

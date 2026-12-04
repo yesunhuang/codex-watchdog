@@ -56,7 +56,7 @@ def readonly_database(path):
         db.close()
 
 
-def vendor_session(session, cwd, *, database=None):
+def vendor_session(session, cwd, *, database=None, allow_empty=False):
     """One PK lookup, selecting only identity, cursor and idle metadata."""
     exact_uuid(session)
     cwd = safe_path(cwd)
@@ -75,7 +75,7 @@ def vendor_session(session, cwd, *, database=None):
         row = db.execute(query, (session,)).fetchone()
     if row is None:
         raise AgentUnavailable('headless_vendor_session_missing_explicit_new_target_required')
-    if (row[0] != session or type(row[1]) is not int or not 1 <= row[1] <= 10**9
+    if (row[0] != session or type(row[1]) is not int or not (0 if allow_empty else 1) <= row[1] <= 10**9
             or not isinstance(row[2], str) or len(row[2].encode()) > 16384
             or row[4] not in (0, 1) or row[5] != 0 or row[7] != 'antigravity-cli'
             or type(row[6]) is not int or not -1 <= row[6] < row[1]):

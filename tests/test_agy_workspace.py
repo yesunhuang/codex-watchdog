@@ -39,6 +39,15 @@ def test_scoped_policy_has_only_project_files_and_one_exact_test_command(grant):
     assert workspace.validate_grant(grant,Path(grant['workspace']['path']))==grant
 
 
+def test_text_attempt_model_parameter_cannot_expand_a_legacy_coding_grant(grant, tmp_path, monkeypatch):
+    native = workspace.WorkspaceNative(tmp_path/'unused-native', 'unused', 'unused',
+        Path(grant['workspace']['path']), grant)
+    monkeypatch.setattr(native, 'preflight', lambda: pytest.fail('mismatched grant reached native preflight'))
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('mismatched grant launched a child'))
+    with pytest.raises(AgentUnavailable, match='coding_attempt_model_not_authorized'):
+        native.run('fixture', before_feed=lambda _: None, expected_model='gemini-4-carbon-medium')
+
+
 @pytest.mark.parametrize('fault',['owner','workspace','context','runner_changed','runner_inside','no_appcontainer'])
 def test_grant_cannot_reuse_foreign_or_changed_execution_scope(grant,backend,fault):
     root=Path(grant['workspace']['path'])
