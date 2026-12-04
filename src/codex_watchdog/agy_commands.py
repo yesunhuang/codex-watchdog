@@ -204,6 +204,9 @@ def run(args):
                         previous_binding_sha256=result['previous_binding_sha256'])
                 except Exception as error:
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-accept')
+            elif args.command == 'agy-headless-bind-slack':
+                from .agy_local_route import bind
+                result=bind(backend,args.channel,args.authorization_reference,args.request_id)
             elif args.command == 'agy-headless-relink-native':
                 from .agy_native_relink import relink
                 from .agy_catalog import register,reason

@@ -3,8 +3,9 @@
 Routes are scoped to (provider, scope) so two relay configurations never share
 route state.  All mutations happen in a single FileLock-protected SQLite
 transaction reusing the existing ReplyTickets journal; no new daemon, table, or
-database schema bump is required. Headless route records use version 2 to pin
-the complete target; existing Codex records keep their version 1 format.
+database schema bump is required. Headless provider routes use version 2 to pin
+the complete target. Version 3 records explicit initial local OS-owner consent,
+separately from Slack command receipts; Codex records keep version 1.
 """
 from __future__ import annotations
 
@@ -112,7 +113,7 @@ class SessionRoutes:
         return None
 
     def _typed_target(self, entry):
-        if entry['schema_version'] != 2:
+        if entry['schema_version'] not in (2, 3):
             return None
         target = RelayTarget.from_dict(entry.get('target'))
         if target.agent_kind != 'agy-headless' or target.thread_id != entry.get('thread_id'):
@@ -121,7 +122,8 @@ class SessionRoutes:
         return target
 
     def _validate_route(self, entry, canonical, expected_target=None):
-        self._schema(entry, "session_route_schema_invalid")
+        if not isinstance(entry,dict) or type(entry.get('schema_version')) is not int or entry['schema_version'] not in (1,2,3):
+            raise ValueError('session_route_schema_invalid')
         stored_target = self._typed_target(entry)
         if stored_target is not None and stored_target != expected_target:
             raise ValueError('session_route_target_mismatch')
@@ -141,9 +143,67 @@ class SessionRoutes:
             raise ValueError("session_route_identity_mismatch")
         if "destination" not in entry or not _valid_destination_for_provider(self.provider, entry["destination"]):
             raise ValueError("session_route_destination_invalid")
-        if (not _valid_last_command_ts(self.provider, entry.get("last_command_ts"))
+        if entry['schema_version']==3:
+            from .agy_headless import owner_identity
+            auth=entry.get('local_authorization')
+            if (self.provider!='slack' or stored_target is None or not isinstance(auth,dict)
+                    or auth.get('origin')!='local-os-owner' or auth.get('owner')!=owner_identity()
+                    or not isinstance(auth.get('request_id'),str) or _canonical_uuid(auth['request_id'])!=auth['request_id']
+                    or not isinstance(auth.get('instruction_reference'),str) or not auth['instruction_reference'].strip()
+                    or not re.fullmatch(r'T[A-Z0-9]{8,}',str(auth.get('team_id','')))
+                    or not valid_slack_user_id(auth.get('bot_user_id'))
+                    or not _valid_slack_ts(auth.get('authorized_at_ts'))
+                    or 'last_command_ts' in entry):
+                raise ValueError('session_route_local_authorization_invalid')
+        if (not _valid_last_command_ts(self.provider, self._order_ts(entry))
                 or not isinstance(entry.get("created_at"), str) or not entry["created_at"]):
             raise ValueError("session_route_state_invalid")
+
+    @staticmethod
+    def _order_ts(entry):
+        return (entry.get('local_authorization',{}).get('authorized_at_ts') if entry.get('schema_version')==3
+                else entry.get('last_command_ts'))
+
+    def bind_local_owner(self,target,destination,*,request_id,instruction_reference,team_id,bot_user_id):
+        """Initial route from an explicit local OS-owner command, never a Slack event.
+
+        The caller verifies the existing provider authentication/membership. No
+        human command, ticket, bot grant, parent or network-send receipt is made.
+        An existing route/tombstone is never replaced by this bootstrap command.
+        """
+        import time
+        from .agy_headless import owner_identity
+        self._check_target(target)
+        if (target.agent_kind!='agy-headless' or self.provider!='slack'
+                or not valid_slack_channel_id(destination) or not isinstance(request_id,str) or _canonical_uuid(request_id)!=request_id
+                or not isinstance(instruction_reference,str) or not instruction_reference.strip()
+                or len(instruction_reference)>1024):
+            raise ValueError('session_route_local_authorization_invalid')
+        entry=dict(schema_version=3,provider=self.provider,scope=self.scope,thread_id=target.thread_id,
+            target=target.to_dict(),destination=destination,created_at=utc_now(),local_authorization=dict(
+                origin='local-os-owner',owner=owner_identity(),request_id=request_id,
+                instruction_reference=instruction_reference,team_id=team_id,bot_user_id=bot_user_id,
+                authorized_at_ts=format(time.time(),'.6f')))
+        self._validate_route(entry,target.thread_id,target)
+        key=self._route_key(target.thread_id);journal=self.thread_store.journal
+        audit_key=sha256_text(self.provider+'\0'+self.scope+'\0'+request_id)
+        with journal.transaction() as db:
+            previous=journal.get(db,_KIND_ROUTES,key)
+            audit=journal.get(db,'local_route_authorizations',audit_key)
+            if previous is not None:
+                self._validate_route(previous,target.thread_id,target)
+                if (audit is not None and previous==audit and previous['destination']==destination
+                        and previous.get('local_authorization',{}).get('instruction_reference')==instruction_reference
+                        and previous['local_authorization'].get('team_id')==team_id
+                        and previous['local_authorization'].get('bot_user_id')==bot_user_id):
+                    return dict(status='already_bound',target=target.to_dict(),destination=destination)
+                raise ValueError('session_route_local_existing_route_preserved')
+            if db.execute('SELECT 1 FROM records WHERE namespace=? AND kind=? AND key=?',
+                    (journal.namespace,'local_route_authorizations',audit_key)).fetchone() is not None:
+                raise ValueError('session_route_local_authorization_already_claimed')
+            journal.put(db,'local_route_authorizations',audit_key,entry)
+            journal.put(db,_KIND_ROUTES,key,entry)
+        return dict(status='bound',target=target.to_dict(),destination=destination)
 
     def _validate_command(self, entry):
         self._schema(entry, "route_command_schema_invalid")
@@ -335,7 +395,7 @@ class SessionRoutes:
             existing_route = journal.get(db, _KIND_ROUTES, route_key)
             if existing_route is not None:
                 self._validate_route(existing_route, canonical_tid, target)
-                last_ts = existing_route["last_command_ts"]
+                last_ts = self._order_ts(existing_route)
                 if Decimal(command_ts) <= Decimal(last_ts):
                     stale_entry = {
                         "schema_version": _SCHEMA_VERSION,
@@ -366,6 +426,7 @@ class SessionRoutes:
 
             # Upsert route for bind or tombstone for unbind (preserves last_command_ts)
             route_entry = dict(existing_route or {})
+            route_entry.pop('local_authorization',None)
             route_entry.update({
                 "schema_version": _SCHEMA_VERSION,
                 "provider": self.provider,

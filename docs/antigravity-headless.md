@@ -51,6 +51,21 @@ graceful shutdown of the current exact worker epoch.
 
 ## Delivery boundaries
 
+For an accepted new runtime, the draft 3.3 operator command can record the
+initial authorized Slack destination before the worker starts:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-bind-slack --channel <approved-channel-id> --authorization-reference <owner-instruction> --request-id <fresh-UUID>
+```
+
+It checks the existing bot's authentication and current channel membership,
+then records explicit local OS-owner consent for the complete session target.
+It does not simulate a human Slack message, send a Hello, create a ticket or
+import bot grants. The normal lifecycle sends the first Hello after startup.
+Repeating the identical completed command is a read; an existing route or unbind
+is preserved. Later changes use the normal authorized human bind/unbind command.
+The saved provider profile and global default destination stay unchanged.
+
 In the draft 3.2 update, Slack completions, activation messages and binding
 Hellos identify the machine, exact CLI session and current bound workspace.
 An existing authorized session bind permits a compact root path and locally

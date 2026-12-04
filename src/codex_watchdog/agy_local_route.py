@@ -1,0 +1,37 @@
+"""Explicit initial Slack route using current OS ownership and saved provider auth."""
+from .agent_dispatch import AgentUnavailable
+from .storage import FileLock
+
+
+def bind(backend,channel,instruction_reference,request_id,*,api=None):
+    from .agy_workspace import require_native_acceptance
+    from .messaging_setup import prepare_launch
+    from .notifications import NotificationConfig,_default_slack_api_post
+    from .slack_mapping import valid_slack_channel_id
+    from .slack_poll import SlackPollingThreadStore
+    from .session_routes import SessionRoutes
+    if not valid_slack_channel_id(channel):raise AgentUnavailable('headless_slack_channel_invalid')
+    backend._check_paths();backend.native.preflight()
+    if backend.binding.get('tool_tier') is not None:require_native_acceptance(backend)
+    config=NotificationConfig.from_environment(prepare_launch(backend.runtime,allow_auto=False,output=lambda text:None))
+    if (not config.slack_relay_configured or config.slack_reply_mode!='poll'
+            or 'slack' not in config.interactive_providers):
+        raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
+    client=api or _default_slack_api_post
+    auth=client(config.slack_bot_token,'auth.test',{},config.timeout_seconds)
+    info=client(config.slack_bot_token,'conversations.info',dict(channel=channel),config.timeout_seconds)
+    destination=info.get('channel',{})
+    if (auth.get('ok') is not True or info.get('ok') is not True
+            or not isinstance(auth.get('team_id'),str) or not auth.get('user_id')
+            or destination.get('id')!=channel or destination.get('is_archived') is not False
+            or destination.get('is_member') is not True):
+        raise AgentUnavailable('headless_slack_existing_membership_unverified')
+    with FileLock(backend.directory/'worker.lock'),FileLock(backend.directory/'admission.lock'):
+        backend._check_paths()
+        # Initial routing cannot replace any live/stopped worker's operational
+        # route. Later changes use the existing authorized human bind command.
+        if (backend.directory/'owner.json').exists():
+            raise AgentUnavailable('headless_slack_initial_route_requires_never_started_owner')
+        return SessionRoutes(SlackPollingThreadStore(backend.runtime),scope=config.slack_channel_id).bind_local_owner(
+            backend.target,channel,request_id=request_id,instruction_reference=instruction_reference,
+            team_id=auth['team_id'],bot_user_id=auth['user_id'])
