@@ -39,6 +39,9 @@ def consent(control,*,enabled=True):
             or value.get('model')!=MODEL or value.get('root')!=directory_identity(Path(value['root']['path']))
             or value.get('grant',{}).get('instruction_reference')!=value.get('instruction_reference')):
         raise AgentUnavailable('headless_workspace_authority_changed')
+    marker=control/'agent-runtime.json'
+    if marker.exists() and read_json(marker,4096)!=dict(schema_version=1,agent_kind='agy-workspace',consent_id=value['consent_id']):
+        raise AgentUnavailable('headless_workspace_control_runtime_owned_elsewhere')
     if enabled:
         state=read_json(control/'enabled.json',4096)
         if (state.get('schema_version')!=1 or state.get('consent_sha256')!=sha((control/'consent.json').read_bytes())
@@ -76,6 +79,10 @@ def enable(control,qualification,grant,channel,reference):
                 or previous['qualification']['binding_sha256']!=sha(qualification.binding_path.read_bytes())):
             raise AgentUnavailable('headless_workspace_existing_consent_preserved')
         with FileLock(control/'control.lock'):
+            marker=control/'agent-runtime.json'
+            # Compatible first-preview controls had no kind marker. An explicit
+            # repeated enable adds only this missing discriminator, idempotently.
+            if not marker.exists():write_new(marker,dict(schema_version=1,agent_kind='agy-workspace',consent_id=previous['consent_id']))
             state=read_json(control/'enabled.json',4096)
             if state.get('consent_sha256')!=sha((control/'consent.json').read_bytes()):
                 raise AgentUnavailable('headless_workspace_authority_changed')
@@ -94,6 +101,7 @@ def enable(control,qualification,grant,channel,reference):
             qualified_conversation_id=qualification.target.thread_id,tool_identity=tool_identity(grant)),
         initial_watermark=watermark(database))
     write_new(control/'consent.json',value)
+    write_new(control/'agent-runtime.json',dict(schema_version=1,agent_kind='agy-workspace',consent_id=value['consent_id']))
     write_new(control/'enabled.json',dict(schema_version=1,enabled=True,consent_sha256=sha((control/'consent.json').read_bytes())))
     return dict(status='workspace_auto_enabled',workspace=value['root'],provider=provider,model=MODEL,
         consent_id=value['consent_id'],qualification_session=qualification.target.thread_id,

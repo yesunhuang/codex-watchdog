@@ -51,8 +51,10 @@ def test_workspace_consent_is_new_authority_not_session_grants_or_provider_effec
     assert value['grant']['instruction_reference']!=qualified.binding['workspace_grant']['instruction_reference']
     assert value['qualification']['qualified_conversation_id']==qualified.target.thread_id
     assert not (control/'targets').exists()
-    assert sorted(path.name for path in control.iterdir())==['consent.json','enabled.json']
+    assert sorted(path.name for path in control.iterdir())==['agent-runtime.json','consent.json','enabled.json']
     assert qualified.queue.summary()=={}
+    from codex_watchdog.agent_runtime import require_runtime_kind
+    with pytest.raises(AgentUnavailable,match='runtime_owned_by_another_agent_kind'):require_runtime_kind(control,'codex')
 
 
 def test_workspace_handshake_text_parser_proves_actual_request_review_without_relaxing_coding(tmp_path):

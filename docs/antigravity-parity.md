@@ -54,8 +54,8 @@ Existing released monitors and 3.2 source/package acceptance stay independent.
 | Session setup capability | Status and proof | Remaining gate |
 | --- | --- | --- |
 | Persistent exact binding | Existing mapping, generation, queue and terminal claims survive restart; existing Windows native receipts and ownership tests | Restart needs no fresh enrollment; current executable/configuration/owner checks still apply |
-| Explicit per-session enrollment | Advanced `agy-headless-enroll` fallback; existing disposable-project native proof. Version3 adds actual-repository context/Git support with focused source tests | Fresh actual-repository native coding/Git/negative acceptance, writer handoff and fresh provider route remain required |
-| Workspace opt-in automatic discovery | Required everyday UX: enable once for an approved canonical workspace, then start `agy` normally. **Not implemented or native-accepted yet** | Bounded read-only vendor metadata discovery, distinct exact generations, current native ownership, workspace authorization, coding acceptance, provider ACL, at-most-once enrollment/Hello and opt-out; multiple sessions stay separate |
+| Explicit per-session enrollment | Advanced `agy-headless-enroll` fallback. Version3 has real Windows actual-repository file/test/Git publication, AppContainer proof, five distinct native denials, fresh route and mapped Hello | Exact new assignments/policies still need their own reviewed acceptance; this is not a blanket shell or file grant |
+| Workspace opt-in automatic discovery | Implemented in draft3.3. Real Windows official-CLI stream E2E discovered two separately started UUIDs without enrollment commands, waited for normal writer exit, performed fresh identity handshakes, and delivered distinct mapped Hellos. Restart preserved exact generations/parents; opt-out blocked authority and stopped test workers normally | New workspace tool boundaries need one native qualification and explicit consent. Per-session identity is proved anew; qualification tests are not falsely attributed to new sessions. Native interactive TUI reopening, other OS/vendor versions, new bot grants and final release/package gates remain separate |
 
 Version3 pins a bounded reviewed instruction/skill manifest without deleting
 `.agents`. Executable hook/MCP JSON configurations remain unsupported. File
@@ -92,8 +92,17 @@ Initial acceptance starts no listener, creates no synthetic stopped owner and
 performs no model/provider call. It preserves an immutable claim/backup and
 rejects an active native writer, an existing worker/child or an incomplete
 claim. After acceptance the normal exact-target worker and fresh authorized
-route can be used. This is not automatic discovery, a transferred bot grant,
-original-editor attachment or completed native acceptance of version3.
+route can be used. This manual command is separate from workspace automatic
+discovery and never transfers bot grants or establishes original-editor attachment.
+
+The [trusted-workspace commands](antigravity-headless.md#trusted-workspace-automatic-discovery-draft-33-windows)
+use the existing vendor time/rowid index, a finite snapshot, bounded raw metadata
+pages and indexed local session state. History-growth tests cover 100,000 tied
+rows with constant bounded VM work and no vendor writes or transcript reads.
+Unknown/foreign/stale targets are excluded independently. A claimed enrollment
+or identity attempt is never replayed; multiple genuine sessions keep separate
+targets. Initial local-owner route consent is recorded distinctly from provider
+messages and creates no bot grants or old reply parents.
 
 These commands belong to the **unreleased source increment**, not the 3.1.0
 download. `status/show` perform no model call, create no session and do not read
