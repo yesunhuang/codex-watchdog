@@ -253,9 +253,12 @@ class WorkspaceObserver:
         if not .5<=poll_seconds<=60:raise ValueError('headless_workspace_poll_interval')
         consent(self.control)
         with FileLock(self.control/'observer.lock'):
+            last=None
             try:
                 while not self.stop.is_set():
-                    result=self.tick();print(encoded(result),flush=True)
+                    result=self.tick()
+                    if result!=last:print(encoded(result),flush=True)
+                    last=result
                     if once:break
                     self.stop.wait(poll_seconds)
             finally:
