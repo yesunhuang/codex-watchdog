@@ -1,42 +1,36 @@
-# Codex WatchDog 3.2.0
+# Codex WatchDog 3.4.0
 
-Enroll an **existing official Antigravity CLI conversation** by its full vendor
-UUID, workspace and OS owner. Bounded discovery and status commands show the
-exact target. Shared custody, managed terminal attach and explicit return keep
-the original conversation and history while preventing competing native writers.
+Optional CLI observation discovers existing Antigravity conversations independently
+of model choice. Carbon and Neon sessions retain their native UUID, workspace,
+owner and route. Observation reads bounded activity metadata and starts no model.
 
-An advanced, opt-in **Windows project coding tier** adds scoped file reads,
-edits and one explicitly pinned test command. It requires a private per-workspace
-grant and matching native acceptance. Real Windows Git, human Slack and
-independently authorized bot requests have performed read/edit/test work in the
-same enrolled conversation and produced independently read-back once-only results.
-The default text-only tier remains available; no existing project or native
-worker is enrolled automatically.
+An explicitly configured native statusline callback records one latest model and
+effort pair. New selections replace that row; restarts retain it. Exact catalog
+mapping converts native display labels into machine IDs. Missing, partial, stale
+or unreadable state leaves observation available and uses a marked native-default
+fallback for otherwise permitted actions. The receipt warns that the default may
+differ from the last human selection. Corrupt-state warnings remain deduplicated
+across observer restarts. Versioned migration retains a verified rollback snapshot.
 
-Coding policy uses request-review/accept-edits with explicit file and command
-scope, sandbox verification and denial of inherited Shared allows. The guarded
-Windows test establishes AppContainer execution before importing editable code.
-Unknown tools, denied/error results, missing test proof and changed context remain
-uncertain. Existing FIFO, exact grants, one-shot tickets, last-four/72-hour limits,
-provider backoff and terminal no-replay claims are preserved.
+When the vendor's default stream omits the actual model ID, WatchDog keeps that
+attempt uncertain with `native_actual_model_unavailable`, retains its hashes and
+does not retry it. Passive observation and independent work continue.
 
-Windows background Git launches suppress direct console creation and inherited
-child-window display, fixing repeated terminal popups from a detached worker.
-A release-fixture census also re-observes brief process-exit races while retaining
-refusal for any persistent, unclassifiable live process. No security setting is
-changed to obtain native closure evidence.
+Existing permission grants, one-shot tickets, native writer ownership and
+terminal uncertain claims remain in force. Current model metadata does not
+restore unknown tool permissions or establish generic exact-session managed
+return. The existing qualified Windows managed backend retains its stated scope.
 
-**Limits:** project setup remains advanced and explicitly authorized. The vendor
-Windows sandbox can permit some reads outside the user profile; this is not
-universal project-only read isolation. Real macOS/Linux vendor coding remains
-unverified and gated. Detachment is not reboot/logoff/pre-login persistence.
-Original VS Code extension observation stays outbound-only; CLI completion is not
-original-editor attachment or Stop. Secondary headless-provider parity is not
-claimed. See the packaged [capability and setup guide](antigravity-parity.md).
+Upgrade from public 3.3.0 preserves compatible profiles, provider settings, secure
+credentials, routes and terminal claims. All four assets use one source revision;
+package receipts accompany the release. The Windows executable embeds the approved
+application icon.
 
-All four package variants are built from the same canonical source. Upgrade
-acceptance uses public **3.1.0**, preserving compatible profiles, secure credentials,
-grants, consumed tickets and uncertain claims. Package gates include source and
-archive privacy, dependency/license inventories, frozen execution without Python
-and the approved embedded Windows icon. macOS remains an Apple Silicon developer
-preview; Linux x64 retains its glibc2.28 baseline.
+GUI integration is outside this release's new work. macOS retains login-time
+authenticated service support. Reboot/logoff/pre-login persistence is unverified;
+Spark's separate reboot-before-login feature is not claimed. macOS remains an
+Apple Silicon preview; Linux x64 retains glibc 2.28 compatibility.
+
+See the [model-neutral CLI guide](antigravity-model-neutral.md) and the
+[capability/setup guide](antigravity-parity.md) for opt-in configuration and
+supported execution boundaries.

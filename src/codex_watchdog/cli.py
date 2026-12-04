@@ -82,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     passive.add_argument('--authorization-reference', required=True)
     include = commands.add_parser('agy-observe-include', help='include one exact existing CLI UUID in passive observation')
     include.add_argument('--conversation', type=_thread_id, required=True)
+    statusline = commands.add_parser('agy-observe-statusline', help='authenticate and ingest one live native status-line callback into latest-only selection state; no execution authority')
+    statusline.add_argument('--conversation', type=_thread_id, required=True)
+    statusline.add_argument('--executable', type=_path, required=True)
+    statusline.add_argument('--sha256', required=True)
+    statusline.add_argument('--catalog', type=_path)
+    statusline.add_argument('--vendor-db', type=_path)
     for name in ('agy-observe-status', 'agy-observe-disable', 'agy-observe-run'):
         passive = commands.add_parser(name, help='model-neutral passive CLI observation; execution unavailable')
         if name == 'agy-observe-run':

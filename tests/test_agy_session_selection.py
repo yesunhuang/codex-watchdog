@@ -180,12 +180,13 @@ def test_missing_partial_stale_corrupt_and_lost_cache_fallback_dedup_and_recover
     assert lost_1['warning'] == selection.WARNING_CODE and lost_1['fallback_reason'] == 'selection_missing'
     assert lost_2['warning'] is None and lost_2['warning_deduplicated'] is True
 
-    # 6. Truncated and corrupt selection DB bytes are preserved untouched while observation/notices stay live.
+    # 6. Truncated and corrupt selection DB bytes are preserved untouched, deduplicated durably across restarts,
+    # while observation/notices stay live.
     events = []
     notifier = SimpleNamespace(notify=lambda event: events.append(event) or SimpleNamespace(status='sent'))
     notices = passive_notices.ActivityNotices(runtime, notifier, vendor_database=database)
     notices.tick(after_loss.tick()['outcomes'])
-    for damaged in (b'', b'not-a-valid-sqlite-database'):
+    for index, damaged in enumerate((b'', b'not-a-valid-sqlite-database')):
         db_path.write_bytes(damaged)
         corrupt_observer = observation.PassiveObserver(
             runtime, vendor_database=database, selection_max_age=60.0, clock=lambda: now[0]
@@ -193,7 +194,12 @@ def test_missing_partial_stale_corrupt_and_lost_cache_fallback_dedup_and_recover
         c1 = corrupt_observer.tick()['outcomes'][0]['model_selection']
         c2 = corrupt_observer.tick()['outcomes'][0]['model_selection']
         assert c1['mode'] == 'vendor_default_fallback' and c1['fallback_reason'] == 'selection_corrupt'
-        assert c1['warning'] == selection.WARNING_CODE and c1['warning_deduplicated'] is False
+        if index == 0:
+            assert c1['warning'] == selection.WARNING_CODE and c1['warning_deduplicated'] is False
+        else:
+            # Reconstructed observer across restart suppresses repeated warning for the same loss state.
+            assert c1['warning'] is None and c1['warning_deduplicated'] is True
+        assert c1['warning_durable'] is True
         assert c2['warning'] is None and c2['warning_deduplicated'] is True
         assert db_path.read_bytes() == damaged  # Never erase/rewrite corrupt bytes.
     with sqlite3.connect(database) as db:

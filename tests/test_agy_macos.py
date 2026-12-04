@@ -1,5 +1,6 @@
 """Focused refusal fixtures; real vendor acceptance is recorded separately."""
 from copy import deepcopy
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -177,3 +178,205 @@ def test_real_darwin_second_opener_refuses_without_signalling_owner(native):
         with pytest.raises(AgentUnavailable, match='sole_held_owner_unavailable'):
             mac.native_owner(CID, native.root, native.executable)
         assert native.child.poll() is None
+
+
+def _mac_callback_fixture(rig, *, frozen=False):
+    cb_pid = os.getpid() if frozen else 87227
+    wrapper_pid = 87220
+    native_pid = rig.process['pid']
+    cb_image = str(Path(sys.executable).resolve())
+    exe_sha = mac.executable_hash(rig.executable)
+    child = dict(
+        pid=cb_pid,
+        birth='darwin:123456:223456',
+        uid=rig.process['uid'],
+        image=cb_image,
+        image_identity=[1, 2, rig.process['uid'], 0o100755, 10, 1, 1],
+        cwd=str(rig.workspace),
+        cwd_identity=list(rig.process['cwd_identity']),
+    )
+    wrapper = dict(child, pid=wrapper_pid, birth='darwin:123456:173456')
+    snaps = {native_pid: dict(rig.process), cb_pid: child}
+    parents = {cb_pid: native_pid, native_pid: 1}
+    if frozen:
+        snaps[wrapper_pid] = wrapper
+        parents[cb_pid] = wrapper_pid
+        parents[wrapper_pid] = native_pid
+    cursor = dict(conversation_id=CID, step_count=8, last_user_step_index=5)
+    pipe_ok = [True]
+    raw = json.dumps(
+        dict(
+            conversation_id=CID,
+            session_id=CID,
+            cwd=str(rig.workspace),
+            workspace=dict(current_dir=str(rig.workspace)),
+            model=dict(id='Gemini 4 Neon (High)', effort='high'),
+            version='1.5.24',
+            agent_state='idle',
+        )
+    ).encode('utf8')
+    return SimpleNamespace(
+        raw=raw,
+        exe_sha=exe_sha,
+        cb_pid=cb_pid,
+        wrapper_pid=wrapper_pid,
+        snaps=snaps,
+        parents=parents,
+        cursor=cursor,
+        pipe_ok=pipe_ok,
+        reader=SimpleNamespace(
+            native_owner=lambda cid, ws, exe, expected=None: rig.call(expected=expected),
+            process_snapshot=lambda pid: deepcopy(snaps[pid]),
+            parent_pid=lambda pid: parents[pid],
+            vendor_session=lambda cid, ws, database=None, allow_empty=True: deepcopy(cursor),
+            executable_hash=lambda exe: exe_sha,
+        ),
+    )
+
+
+def test_synthetic_macos_authenticate_callback_direct_and_own_frozen_parent(rig, monkeypatch):
+    # Direct held native CLI parent (C661 shape).
+    direct = _mac_callback_fixture(rig, frozen=False)
+    res = mac.authenticate_callback(
+        direct.raw,
+        CID,
+        rig.workspace,
+        rig.executable,
+        expected_sha256=direct.exe_sha,
+        reader=direct.reader,
+        callback_pid=direct.cb_pid,
+        stdin_is_pipe=lambda: direct.pipe_ok[0],
+    )
+    assert res['callback_origin_authenticated'] is True
+    assert res['callback_frozen_bootloader_verified'] is False
+    assert res['platform'] == 'darwin'
+    assert res['native_writer']['pid'] == rig.process['pid']
+    assert res['native_cursor'] == direct.cursor
+    assert res['execution_authorized'] is False
+    assert res['effective_policy_authenticated'] is False
+
+    # Own frozen bootloader parent (only when sys.frozen is True and callback_pid == os.getpid()).
+    frozen = _mac_callback_fixture(rig, frozen=True)
+    monkeypatch.setattr(mac.sys, 'frozen', True, raising=False)
+    fres = mac.authenticate_callback(
+        frozen.raw,
+        CID,
+        rig.workspace,
+        rig.executable,
+        expected_sha256=frozen.exe_sha,
+        reader=frozen.reader,
+        callback_pid=frozen.cb_pid,
+        stdin_is_pipe=lambda: frozen.pipe_ok[0],
+    )
+    assert fres['callback_origin_authenticated'] is True
+    assert fres['callback_frozen_bootloader_verified'] is True
+    assert fres['execution_authorized'] is False
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'live_override_pid',
+        'live_override_parent',
+        'live_override_pipe',
+        'non_pipe_stdin',
+        'wrong_exe_sha',
+        'idle_owner',
+        'foreign_uid',
+        'wrong_cb_image',
+        'wrong_parent',
+        'nonfrozen_wrapper',
+        'double_wrapper',
+        'wrapper_wrong_image',
+        'birth_order',
+        'post_cursor_changed',
+        'post_pipe_closed',
+        'post_parent_changed',
+        'post_exe_changed',
+    ],
+)
+def test_synthetic_macos_authenticate_callback_refuses_faults(rig, monkeypatch, fault):
+    if fault == 'live_override_pid':
+        with pytest.raises(AgentUnavailable, match='callback_live_overrides_forbidden'):
+            mac.authenticate_callback(b'{}', CID, rig.workspace, rig.executable, expected_sha256='a' * 64, callback_pid=999999)
+        return
+    if fault == 'live_override_parent':
+        with pytest.raises(AgentUnavailable, match='callback_live_overrides_forbidden'):
+            mac.authenticate_callback(b'{}', CID, rig.workspace, rig.executable, expected_sha256='a' * 64, parent_pid=lambda _: 1)
+        return
+    if fault == 'live_override_pipe':
+        with pytest.raises(AgentUnavailable, match='callback_live_overrides_forbidden'):
+            mac.authenticate_callback(b'{}', CID, rig.workspace, rig.executable, expected_sha256='a' * 64, stdin_is_pipe=lambda: True)
+        return
+
+    use_frozen = fault in ('double_wrapper', 'wrapper_wrong_image')
+    fx = _mac_callback_fixture(rig, frozen=use_frozen or fault == 'nonfrozen_wrapper')
+    if use_frozen:
+        monkeypatch.setattr(mac.sys, 'frozen', True, raising=False)
+    else:
+        monkeypatch.setattr(mac.sys, 'frozen', False, raising=False)
+
+    expected_sha = fx.exe_sha
+    if fault == 'non_pipe_stdin':
+        fx.pipe_ok[0] = False
+    elif fault == 'wrong_exe_sha':
+        expected_sha = 'f' * 64
+    elif fault == 'idle_owner':
+        monkeypatch.setattr(mac, 'busy', lambda cid: False)
+    elif fault == 'foreign_uid':
+        fx.snaps[fx.cb_pid]['uid'] += 1
+    elif fault == 'wrong_cb_image':
+        fx.snaps[fx.cb_pid]['image'] += '.spoof'
+    elif fault == 'wrong_parent':
+        fx.parents[fx.cb_pid] = 99999
+    elif fault == 'double_wrapper':
+        extra = dict(fx.snaps[fx.wrapper_pid], pid=87219, birth='darwin:123456:150000')
+        fx.snaps[87219] = extra
+        fx.parents[fx.wrapper_pid] = 87219
+        fx.parents[87219] = rig.process['pid']
+    elif fault == 'wrapper_wrong_image':
+        fx.snaps[fx.wrapper_pid]['image'] += '.other'
+    elif fault == 'birth_order':
+        fx.snaps[fx.cb_pid]['birth'] = 'darwin:123455:000000'
+    elif fault == 'post_cursor_changed':
+        calls = [0]
+        def moving_cursor(cid, ws, database=None, allow_empty=True):
+            calls[0] += 1
+            return dict(fx.cursor, step_count=fx.cursor['step_count'] + calls[0])
+        fx.reader.vendor_session = moving_cursor
+    elif fault == 'post_pipe_closed':
+        calls = [0]
+        def closing_pipe():
+            calls[0] += 1
+            return calls[0] == 1
+        with pytest.raises(AgentUnavailable, match='callback_sample_changed'):
+            mac.authenticate_callback(
+                fx.raw, CID, rig.workspace, rig.executable,
+                expected_sha256=expected_sha, reader=fx.reader,
+                callback_pid=fx.cb_pid, stdin_is_pipe=closing_pipe,
+            )
+        return
+    elif fault == 'post_parent_changed':
+        calls = [0]
+        def moving_parent(pid):
+            calls[0] += 1
+            return 99999 if calls[0] > 1 else fx.parents[pid]
+        fx.reader.parent_pid = moving_parent
+    elif fault == 'post_exe_changed':
+        calls = [0]
+        def moving_hash(exe):
+            calls[0] += 1
+            return fx.exe_sha if calls[0] == 1 else '0' * 64
+        fx.reader.executable_hash = moving_hash
+
+    with pytest.raises(AgentUnavailable):
+        mac.authenticate_callback(
+            fx.raw,
+            CID,
+            rig.workspace,
+            rig.executable,
+            expected_sha256=expected_sha,
+            reader=fx.reader,
+            callback_pid=fx.cb_pid,
+            stdin_is_pipe=lambda: fx.pipe_ok[0],
+        )

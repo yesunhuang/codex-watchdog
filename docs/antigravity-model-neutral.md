@@ -1,6 +1,6 @@
-# Model-neutral CLI observation — development status
+# Model-neutral CLI observation
 
-The development observer separates read-only CLI activity metadata from managed
+The CLI observer separates read-only CLI activity metadata from managed
 agent execution. Session identity contains the exact UUID, canonical workspace,
 OS user/host and observer generation. Model and effort are metadata and do not
 change this identity. This path requires no installed model catalog, model turn
@@ -35,7 +35,7 @@ the existing provider sender fences and receipts. Notification state lives in a
 separate versioned file; existing observer consent and provider profiles remain
 unchanged. A provider failure does not stop local metadata observation.
 
-This development path does not provide original GUI attachment or model-preserving
+This observation path does not provide original GUI attachment or model-preserving
 managed execution. An unknown model or unavailable custody proof remains visible
 as unknown; execution and reply tickets are unavailable. Metadata idleness is not
 proof that a native writer has exited or that a model turn completed.
@@ -57,13 +57,57 @@ that single row without changing session identity, workspace, owner, generation,
 consent, or routes. Duplicates, cursor rollback, stale callbacks, un-origin-stamped
 packets, and foreign identity/root/user updates never overwrite valid latest state.
 
-`PassiveObserver.selection_reader` is an optional caller-injected hook, not a
-stock CLI 1.5.22 integration. Stock CLI 1.5.22 does not automatically export a
-bare user CLI's effort, origin timestamp, or correlated cursor, nor does
-selection state restore unknown user permissions or writer custody. When authentic
-selection state is unavailable, missing, partial, stale, corrupt, truncated, or
-lost after restart, WatchDog does not block passive discovery, Git/Slack polling,
-unrelated sessions, or the user's CLI.
+`PassiveObserver.selection_reader` is an optional caller-injected hook. For
+live opt-in ingestion from an existing exact CLI session without modifying
+global CLI settings or hooks, pass a **session-scoped** `--settings` JSON when
+resuming that exact UUID so CLI 1.5.22 invokes `agy-observe-statusline` over
+stdin:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "codex-watchdog --runtime /private/runtime agy-observe-statusline --conversation EXACT-UUID --executable /approved/agy --sha256 PINNED-SHA256 --catalog /private/catalog.json"
+  }
+}
+```
+
+On Windows, `agy-observe-statusline` authenticates live callback origin through
+`agy_windows.authenticate_callback` (verifying exact native process + system
+`cmd.exe` ancestry or at most one direct own frozen bootloader parent, stdin
+pipe peer, pinned executable SHA-256, exact indexed workspace root, and held
+presence custody). On macOS, `agy-observe-statusline` authenticates live
+callback origin through `agy_macos.authenticate_callback` (verifying direct
+held native CLI parent or at most one direct own frozen bootloader parent,
+same UID, microsecond birth order, stdin pipe, pinned executable SHA-256,
+canonical root, and stable indexed cursor before and after metadata). On Linux,
+`agy-observe-statusline` authenticates live callback origin through
+`agy_linux.authenticate_callback` (reusing `agy_linux.current_owner` /
+`ProcReader` kernel FLOCK + `/proc` checks, verifying direct held native parent
+or at most one OS-resolved root-owned `/bin/sh` intermediary—never `$SHELL`,
+`$PATH`, or a user-owned interpreter—plus optional single same-image own frozen
+bootloader parent only when `callback_pid == os.getpid()` and `sys.frozen is True`,
+same kernel `boot_id`, monotonic `start_ticks`, verified current-user anonymous
+stdin pipe, pinned executable SHA-256, canonical root, and stable indexed cursor
+before and after metadata). All three platforms map the status-line model display
+label plus effort through the explicit pinned catalog file (bound to
+`executable_sha256` and `cli_version`, sourced from non-inference vendor catalog
+output such as `agy models` or ACP `availableModels`) into
+`SessionSelectionStore`. It never guesses slugs, runs a per-tick ACP server,
+fabricates arrival timestamps/cursors, or stores display labels as `--model`
+machine IDs. Unqualified platforms fail closed with
+`headless_observer_callback_origin_platform_unsupported`; passive observation and
+soft vendor-default fallback remain usable everywhere. Source unit tests on
+Windows use synthetic OS fixtures and do not replace live macOS/Linux host
+qualification. Selection metadata
+never authorizes tools, managed return, or permission restoration. When
+authentic selection state or a trusted catalog is unavailable, missing, partial,
+ambiguous, stale, corrupt, truncated, or lost after restart, WatchDog preserves
+any corrupt file intact, deduplicates `model_effort_fallback_default` warnings
+durably across restarts (using a separate bounded private warning store
+`session-selection-warnings.sqlite3` when the main selector store is
+unreadable), and keeps passive discovery, Git/Slack polling, unrelated
+sessions, and the user's CLI nonblocking.
 
 For an otherwise permitted native CLI attempt (`AgyNative.run(..., selection_resolution=...)`),
 WatchDog omits forced `--model`/effort flags so the vendor CLI uses its
@@ -79,6 +123,7 @@ precise `reason='native_actual_model_unavailable'` (`native_protocol_verified=Tr
 (`WorkspaceNative`), effective tool permissions, sole-writer custody, and
 managed-execution authorization remain separate fail-closed action gates.
 
-Existing headless bindings, tool grants, routes, claims and installed releases
-are unchanged. This is development code pending OS/native CLI qualification and
-the normal package, upgrade, privacy and release gates.
+The observer uses separate additive state. Existing headless bindings, tool
+grants, routes, claims and saved profiles retain their scope. See the
+[capability guide](antigravity-parity.md) and [platform guide](PLATFORM_SUPPORT.md)
+for supported execution and package topologies.

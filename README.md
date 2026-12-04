@@ -46,15 +46,10 @@ reports completed turns through existing notification routes. Original-extension
 replies, approvals and idle external wake remain unavailable; see the
 [observer guide](docs/antigravity-observer.md).
 
-Version 3.1 adds a separate, opt-in official Antigravity CLI conversation for
-Slack replies and Git-triggered explanations, with once-only output to Slack.
-Its initial permission tier accepts inline text only. Native Windows E2Es are
-verified; macOS/Linux vendor integration remains unverified. Existing Codex
-profiles and provider authorization are reused. See the
-[headless setup guide](docs/antigravity-headless.md).
-An experimental Windows project tier enrolls an existing CLI session for scoped
-read/edit/test work through Slack and Git. It requires an explicit workspace grant
-and native acceptance; see the [capability matrix](docs/antigravity-parity.md).
+
+An opt-in CLI backend can enroll an existing conversation for Slack replies and Git-triggered work. Its initial tier accepts inline text; advanced Windows project work requires an explicit workspace grant and native acceptance. See the [headless setup guide](docs/antigravity-headless.md) and [capability matrix](docs/antigravity-parity.md).
+
+Optional CLI observation discovers existing Antigravity conversations independently of model choice. Carbon and Neon keep their native UUID, workspace and owner. Where native statusline callbacks are configured, WatchDog retains one latest model/effort pair. Missing state leaves monitoring available and marks native-default fallback for otherwise permitted actions; current permissions and native writer ownership still gate execution. See the [model-neutral CLI guide](docs/antigravity-model-neutral.md).
 
 The core idea is simple: mature tools already solve their own jobs well. GitHub is
 good at durable collaborative state and audit history. Slack, Feishu/Lark, and QQ

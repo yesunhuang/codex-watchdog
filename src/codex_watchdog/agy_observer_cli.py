@@ -17,6 +17,22 @@ def run(args):
                           gui_scope='out-of-scope-cli-first', execution_authorized=False)
         elif args.command == 'agy-observe-include':
             result = PassiveObserver(args.runtime).include(args.conversation)
+        elif args.command == 'agy-observe-statusline':
+            import sys
+            from .agent_dispatch import AgentUnavailable
+            from .agy_statusline_ingest import ingest_statusline_callback
+            raw = sys.stdin.buffer.read(65537)
+            if not raw or len(raw) > 65536:
+                raise AgentUnavailable('headless_observer_callback_payload_budget')
+            result = ingest_statusline_callback(
+                args.runtime,
+                raw,
+                args.conversation,
+                args.executable,
+                expected_sha256=args.sha256,
+                catalog_path=args.catalog,
+                database=args.vendor_db,
+            )
         else:
             if not .5 <= args.poll_seconds <= 60:
                 raise ValueError('observer_poll_interval')

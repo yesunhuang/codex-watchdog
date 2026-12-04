@@ -142,9 +142,10 @@ def authenticate_callback(raw, session, workspace, executable, *, expected_sha25
                           input_peer=None, command_interpreter=None):
     """Correlate our own input pipe + exact cmd/native ancestors + live custody.
 
-    Source callbacks only: packaged bootloader ancestry must be qualified
-    separately. Policy, model-selection sealing and final handoff remain outside
-    this function. Its output is deliberately ineligible for native execution.
+    Permits direct protected cmd.exe ancestry or, only for the current frozen
+    process, at most one direct same-image own bootloader parent below cmd.exe.
+    Live packaged callback acceptance, policy, model-selection sealing and final
+    handoff remain outside this function. Its output never authorizes execution.
     """
     try:
         injected = reader is not None
@@ -158,17 +159,29 @@ def authenticate_callback(raw, session, workspace, executable, *, expected_sha25
             database=database,reader=reader)
         parents=_parents(reader)
         child=_process(reader,callback_pid)
-        if os.path.normcase(child['image'])!=os.path.normcase(str(safe_path(sys.executable))):
+        callback_image=safe_path(sys.executable)
+        if os.path.normcase(child['image'])!=os.path.normcase(str(callback_image)):
             _refuse('callback_image_mismatch')
-        shell=_process(reader,parents.get(callback_pid))
         command=system_command_interpreter() if command_interpreter is None else safe_path(command_interpreter)
         command_stamp=_command_stamp(command)
+        direct=_process(reader,parents.get(callback_pid))
+        wrapper=None
+        if os.path.normcase(direct['image'])==os.path.normcase(str(command)):
+            shell=direct
+        elif (callback_pid==os.getpid() and getattr(sys,'frozen',False) is True
+                and os.path.normcase(direct['image'])==os.path.normcase(child['image'])):
+            wrapper=direct
+            shell=_process(reader,parents.get(wrapper['pid']))
+        else:
+            shell=direct
         native=before['process']
         peer=(stdin_server_pid if input_peer is None else input_peer)()
+        chain=[native,shell]+([wrapper] if wrapper is not None else [])+[child]
+        births=[int(item['birth']) for item in chain]
         if (os.path.normcase(shell['image'])!=os.path.normcase(str(command))
                 or parents.get(shell['pid'])!=native['pid']
-                or len({child['pid'],shell['pid'],native['pid']})!=3
-                or not int(native['birth'])<=int(shell['birth'])<=int(child['birth'])
+                or len({item['pid'] for item in chain})!=len(chain)
+                or any(earlier>later for earlier,later in zip(births,births[1:]))
                 or type(peer) is not int or peer!=native['pid']):
             _refuse('callback_native_origin_unproven')
         from .agy_observation import statusline_metadata
@@ -176,16 +189,23 @@ def authenticate_callback(raw, session, workspace, executable, *, expected_sha25
         after=current_owner(session,workspace,executable,expected_sha256=expected_sha256,
             expected_process=native,database=database,reader=reader)
         latest=_parents(reader)
+        direct_parent=wrapper['pid'] if wrapper is not None else shell['pid']
+        wrapper_changed=(wrapper is not None and (
+            _process(reader,wrapper['pid'])!=wrapper
+            or latest.get(wrapper['pid'])!=shell['pid']))
         if (after!=before or _process(reader,callback_pid)!=child
-                or _process(reader,shell['pid'])!=shell
-                or latest.get(child['pid'])!=shell['pid'] or latest.get(shell['pid'])!=native['pid']
+                or wrapper_changed or _process(reader,shell['pid'])!=shell
+                or latest.get(child['pid'])!=direct_parent
+                or latest.get(shell['pid'])!=native['pid']
                 or _command_stamp(command)!=command_stamp
                 or (stdin_server_pid if input_peer is None else input_peer)()!=peer
                 or time.monotonic()-started>5):
             _refuse('callback_sample_changed')
-        return dict(metadata,callback_origin_authenticated=True,native_writer=native,
-            native_cursor=before['native_cursor'],workspace=before['workspace'],
-            executable_sha256=expected_sha256,observed_at=time.time(),
+        return dict(metadata,callback_origin_authenticated=True,
+            callback_frozen_bootloader_verified=wrapper is not None,
+            native_writer=native,native_cursor=before['native_cursor'],
+            workspace=before['workspace'],executable_sha256=expected_sha256,
+            observed_at=time.time(),
             provenance='authenticated-native-statusline-observation-v1',
             effective_policy_authenticated=False,execution_authorized=False)
     except AgentUnavailable:

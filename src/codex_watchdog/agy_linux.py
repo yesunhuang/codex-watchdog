@@ -11,9 +11,12 @@ from pathlib import Path
 import socket
 import stat
 import sys
+import time
 import uuid
 
 from .agent_dispatch import AgentUnavailable
+from .agy_catalog import directory_identity, vendor_session
+from .antigravity_hook import safe_path
 
 
 LOCK_BYTES = 1024 * 1024
@@ -115,6 +118,8 @@ class ProcReader:
         return digest.hexdigest()
 
     def process(self, pid):
+        if type(pid) is not int or not 0 < pid < 2**31:
+            _refuse('process_unavailable')
         directory = Path('/proc') / str(pid)
         if directory.stat().st_uid != self.uid:
             _refuse('foreign_process')
@@ -123,6 +128,7 @@ class ProcReader:
         fields = tail.split()
         if (not separator or not head.startswith((str(pid) + ' (').encode())
                 or len(fields) < 20 or fields[0] in (b'Z', b'X', b'x')
+                or not fields[1].isdigit() or not 0 <= int(fields[1]) < 2**31
                 or not fields[19].isdigit() or int(fields[19]) <= 0):
             _refuse('process_unavailable')
         statuses = [line.split()[1:] for line in _read(directory/'status', PROCESS_BYTES).splitlines()
@@ -133,8 +139,41 @@ class ProcReader:
         if str(uuid.UUID(boot)) != boot:
             _refuse('boot_identity_unavailable')
         return dict(process=dict(pid=pid, birth='linux:{}:{}'.format(boot, int(fields[19]))),
+                    ppid=int(fields[1]),
                     image=os.readlink(directory/'exe'), native_cwd=os.readlink(directory/'cwd'),
                     mapped_image=_stamp((directory/'exe').stat()))
+
+    def system_shell(self):
+        """Resolve exact root-owned canonical /bin/sh; never $SHELL or $PATH."""
+        shell = Path('/bin/sh').resolve(strict=True)
+        stamp = self.metadata(shell, tool=True)
+        if stamp[3] != 0:
+            _refuse('system_shell_untrusted')
+        return dict(path=str(shell), stamp=stamp)
+
+    def stdin_pipe(self, pid):
+        """Verify fd 0 is a current-user readable anonymous kernel pipe."""
+        if type(pid) is not int or not 0 < pid < 2**31 or pid != os.getpid():
+            _refuse('callback_stdin_unverified')
+        info = os.fstat(0)
+        if not stat.S_ISFIFO(info.st_mode) or info.st_uid != self.uid:
+            _refuse('callback_stdin_not_pipe')
+        proc_dir = Path('/proc') / str(pid)
+        link = os.readlink(proc_dir / 'fd' / '0')
+        if link != 'pipe:[{}]'.format(info.st_ino):
+            _refuse('callback_stdin_not_pipe')
+        fdinfo = _read(proc_dir / 'fdinfo' / '0', PROCESS_BYTES)
+        flags = [
+            line.split()[1]
+            for line in fdinfo.splitlines()
+            if line.startswith(b'flags:') and len(line.split()) == 2
+        ]
+        if len(flags) != 1:
+            _refuse('callback_stdin_not_pipe')
+        mode = int(flags[0], 8)
+        if (mode & 3) != os.O_RDONLY:
+            _refuse('callback_stdin_not_pipe')
+        return (info.st_dev, info.st_ino, info.st_uid, link)
 
 
 def current_owner(session, *, executable, cwd, expected_sha256, expected_process=None,
@@ -184,3 +223,213 @@ def current_owner(session, *, executable, cwd, expected_sha256, expected_process
         raise
     except (OSError, ValueError, UnicodeError, TypeError, KeyError):
         _refuse('owner_inspection_unavailable')
+
+
+def _birth_parts(birth):
+    if not isinstance(birth, str):
+        _refuse('birth_invalid')
+    parts = birth.split(':')
+    if len(parts) != 3 or parts[0] != 'linux' or not parts[2].isdigit():
+        _refuse('birth_invalid')
+    boot, ticks = parts[1], int(parts[2])
+    if str(uuid.UUID(boot)) != boot or ticks <= 0:
+        _refuse('birth_invalid')
+    return boot, ticks
+
+
+def authenticate_callback(
+    raw,
+    session,
+    workspace,
+    executable,
+    *,
+    expected_sha256,
+    database=None,
+    home=None,
+    reader=None,
+    callback_pid=None,
+    stdin_pipe=None,
+    system_shell=None,
+):
+    """Correlate a live Linux status-line callback with its held native CLI writer.
+
+    Permits direct held native parent or at most one OS-resolved root-owned
+    /bin/sh intermediary (matching A664 Linux CLI capture), plus at most one
+    direct same-image own frozen bootloader parent only when callback_pid is the
+    actual current process and sys.frozen is True. Resamples FLOCK owner, boot/
+    birth ancestry, images, executable SHA, cursor, workspace, and stdin pipe
+    after metadata. Never confers tool policy or managed execution authority.
+    """
+    try:
+        injected = reader is not None
+        if not injected and (
+            callback_pid not in (None, os.getpid())
+            or home is not None
+            or stdin_pipe is not None
+            or system_shell is not None
+        ):
+            _refuse('callback_live_overrides_forbidden')
+        if not injected and sys.platform != 'linux':
+            _refuse('platform_unavailable')
+        if not isinstance(session, str) or str(uuid.UUID(session)) != session:
+            _refuse('exact_session_required')
+        if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+                or any(c not in '0123456789abcdef' for c in expected_sha256)):
+            _refuse('reviewed_executable_pin_required')
+        workspace, executable = safe_path(workspace), safe_path(executable)
+        callback_pid = os.getpid() if callback_pid is None else callback_pid
+        if type(callback_pid) is not int or not 0 < callback_pid < 2**31:
+            _refuse('callback_pid_invalid')
+
+        reader = reader or ProcReader()
+        pipe_fn = stdin_pipe if stdin_pipe is not None else reader.stdin_pipe
+        shell_fn = system_shell if system_shell is not None else reader.system_shell
+        vendor_fn = reader.vendor_session if injected and hasattr(reader, 'vendor_session') else vendor_session
+        workspace_fn = (
+            reader.workspace_identity if injected and hasattr(reader, 'workspace_identity') else directory_identity
+        )
+
+        started = time.monotonic()
+        before_pipe = pipe_fn(callback_pid)
+        if not before_pipe:
+            _refuse('callback_stdin_not_pipe')
+        before_owner = current_owner(
+            session,
+            executable=executable,
+            cwd=workspace,
+            expected_sha256=expected_sha256,
+            home=home,
+            reader=reader,
+        )
+        before_workspace = workspace_fn(workspace)
+        before_vendor = vendor_fn(session, workspace, database=database, allow_empty=True)
+        native_pid = before_owner['process']['pid']
+        native_proc = reader.process(native_pid)
+        if native_proc['process'] != before_owner['process']:
+            _refuse('native_identity_mismatch')
+
+        child = reader.process(callback_pid)
+        callback_image = safe_path(Path(sys.executable).resolve(strict=True))
+        cb_image_stamp = reader.metadata(callback_image, tool=True)
+        if child['image'] != str(callback_image) or child['mapped_image'] != cb_image_stamp:
+            _refuse('callback_image_mismatch')
+
+        direct_pid = child.get('ppid')
+        if type(direct_pid) is not int or not 0 < direct_pid < 2**31:
+            _refuse('callback_native_origin_unproven')
+
+        wrapper = None
+        shell = None
+        shell_info = None
+        if direct_pid == native_pid:
+            pass
+        else:
+            parent = reader.process(direct_pid)
+            parent_ppid = parent.get('ppid')
+            if (
+                callback_pid == os.getpid()
+                and getattr(sys, 'frozen', False) is True
+                and parent['image'] == child['image']
+                and parent['mapped_image'] == child['mapped_image']
+            ):
+                wrapper = parent
+                if parent_ppid == native_pid:
+                    pass
+                else:
+                    shell_info = shell_fn()
+                    if not isinstance(shell_info, dict) or shell_info['stamp'][3] != 0:
+                        _refuse('system_shell_untrusted')
+                    shell = reader.process(parent_ppid)
+                    if (
+                        shell['image'] != shell_info['path']
+                        or shell['mapped_image'] != shell_info['stamp']
+                        or shell.get('ppid') != native_pid
+                    ):
+                        _refuse('callback_native_origin_unproven')
+            else:
+                shell_info = shell_fn()
+                if not isinstance(shell_info, dict) or shell_info['stamp'][3] != 0:
+                    _refuse('system_shell_untrusted')
+                shell = parent
+                if (
+                    shell['image'] != shell_info['path']
+                    or shell['mapped_image'] != shell_info['stamp']
+                    or parent_ppid != native_pid
+                ):
+                    _refuse('callback_native_origin_unproven')
+
+        chain = (
+            [native_proc]
+            + ([shell] if shell is not None else [])
+            + ([wrapper] if wrapper is not None else [])
+            + [child]
+        )
+        if len({item['process']['pid'] for item in chain}) != len(chain):
+            _refuse('callback_native_origin_unproven')
+        parsed = [_birth_parts(item['process'].get('birth')) for item in chain]
+        if len({boot for boot, _ in parsed}) != 1:
+            _refuse('callback_native_origin_unproven')
+        ticks = [tick for _, tick in parsed]
+        if any(earlier > later for earlier, later in zip(ticks, ticks[1:])):
+            _refuse('callback_native_origin_unproven')
+
+        from .agy_observation import statusline_metadata
+        metadata = statusline_metadata(raw, session, workspace)
+
+        after_owner = current_owner(
+            session,
+            executable=executable,
+            cwd=workspace,
+            expected_sha256=expected_sha256,
+            expected_process=before_owner['process'],
+            home=home,
+            reader=reader,
+        )
+        after_workspace = workspace_fn(workspace)
+        after_vendor = vendor_fn(session, workspace, database=database, allow_empty=True)
+        after_child = reader.process(callback_pid)
+        wrapper_changed = wrapper is not None and reader.process(wrapper['process']['pid']) != wrapper
+        shell_changed = shell is not None and (
+            reader.process(shell['process']['pid']) != shell
+            or shell_fn() != shell_info
+        )
+        if (
+            after_owner != before_owner
+            or after_workspace != before_workspace
+            or after_vendor != before_vendor
+            or after_child != child
+            or reader.metadata(callback_image, tool=True) != cb_image_stamp
+            or wrapper_changed
+            or shell_changed
+            or pipe_fn(callback_pid) != before_pipe
+            or time.monotonic() - started > 12
+        ):
+            _refuse('callback_sample_changed')
+
+        native_writer = dict(
+            pid=before_owner['process']['pid'],
+            birth=before_owner['process']['birth'],
+            image=before_owner['image'],
+        )
+        native_cursor = {
+            key: before_vendor[key] for key in ('conversation_id', 'step_count', 'last_user_step_index')
+        }
+        return dict(
+            metadata,
+            callback_origin_authenticated=True,
+            callback_frozen_bootloader_verified=wrapper is not None,
+            callback_system_shell_verified=shell is not None,
+            platform='linux',
+            native_writer=native_writer,
+            native_cursor=native_cursor,
+            workspace=before_workspace,
+            executable_sha256=expected_sha256,
+            observed_at=time.time(),
+            provenance='authenticated-native-statusline-observation-v1',
+            effective_policy_authenticated=False,
+            execution_authorized=False,
+        )
+    except AgentUnavailable:
+        raise
+    except (OSError, ValueError, UnicodeError, TypeError, KeyError, AttributeError):
+        _refuse('callback_inspection_unavailable')

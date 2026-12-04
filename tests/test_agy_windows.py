@@ -30,9 +30,11 @@ def rig(tmp_path,monkeypatch):
     metadata=dict(conversation_id=CID,step_count=0,last_user_step_index=-1,native_cwd=str(workspace),
         status='CASCADE_RUN_STATUS_IDLE',idle=True,indexed_exact_lookup=True)
     monkeypatch.setattr(module,'vendor_session',lambda *a,**k:deepcopy(metadata))
+    canonical_interpreter=str(Path(sys.executable).resolve(strict=True))
+    monkeypatch.setattr(module.sys,'executable',canonical_interpreter)
     processes={123:SimpleNamespace(pid=123,birth=100,image=str(executable),alive=True,same_user=True),
         124:SimpleNamespace(pid=124,birth=200,image=str(command),alive=True,same_user=True),
-        125:SimpleNamespace(pid=125,birth=300,image=str(Path(sys.executable).resolve()),alive=True,same_user=True)}
+        125:SimpleNamespace(pid=125,birth=300,image=canonical_interpreter,alive=True,same_user=True)}
     entries=[SimpleNamespace(pid=123,parent_pid=122),SimpleNamespace(pid=124,parent_pid=123),
         SimpleNamespace(pid=125,parent_pid=124)]
     reader=SimpleNamespace(identity=lambda pid:deepcopy(processes.get(pid)),entries=lambda limit:deepcopy(entries))
@@ -169,3 +171,102 @@ def test_callback_resamples_system_shell_generation_and_acl(rig,monkeypatch,chan
         return result
     monkeypatch.setattr(agy_observation,'statusline_metadata',changed)
     with pytest.raises(AgentUnavailable):rig.callback()
+
+
+def _attach_frozen_wrapper(rig,monkeypatch):
+    # native123 -> protected cmd124 -> own onefile bootloader126 -> worker125.
+    rig.entries[-1].parent_pid=126
+    rig.entries.append(SimpleNamespace(pid=126,parent_pid=124))
+    rig.processes[126]=deepcopy(rig.processes[125])
+    rig.processes[126].pid=126;rig.processes[126].birth=250
+    monkeypatch.setattr(sys,'frozen',True,raising=False)
+    monkeypatch.setattr(module.os,'getpid',lambda:125)
+
+
+def test_exact_own_frozen_onefile_bootloader_authenticates_without_execution_authority(rig,monkeypatch):
+    baseline=rig.callback()
+    assert baseline['callback_origin_authenticated'] is True
+    assert baseline['callback_frozen_bootloader_verified'] is False
+    _attach_frozen_wrapper(rig,monkeypatch)
+    value=rig.callback()
+    assert value['callback_origin_authenticated'] is True
+    assert value['callback_frozen_bootloader_verified'] is True
+    assert value['effective_policy_authenticated'] is False
+    assert value['execution_authorized'] is False
+    assert value['model']==dict(id='Gemini 4 Carbon (Low)',effort='low')
+
+
+@pytest.mark.parametrize('fault',['nonfrozen_false','nonfrozen_truthy','noncurrent_pid',
+    'foreign_wrapper','dead_wrapper','different_wrapper_image','wrapper_birth_after_child',
+    'wrapper_birth_before_shell','double_wrapper','missing_wrapper_parent','wrong_pipe_peer'])
+def test_frozen_wrapper_rejects_nonfrozen_noncurrent_foreign_double_and_pipe_faults(rig,monkeypatch,fault):
+    _attach_frozen_wrapper(rig,monkeypatch)
+    kwargs={}
+    if fault=='nonfrozen_false':monkeypatch.setattr(sys,'frozen',False,raising=False)
+    elif fault=='nonfrozen_truthy':monkeypatch.setattr(sys,'frozen',1,raising=False)
+    elif fault=='noncurrent_pid':monkeypatch.setattr(module.os,'getpid',lambda:999)
+    elif fault=='foreign_wrapper':rig.processes[126].same_user=False
+    elif fault=='dead_wrapper':rig.processes[126].alive=False
+    elif fault=='different_wrapper_image':rig.processes[126].image=str(rig.executable)
+    elif fault=='wrapper_birth_after_child':rig.processes[126].birth=350
+    elif fault=='wrapper_birth_before_shell':rig.processes[126].birth=150
+    elif fault=='double_wrapper':
+        rig.entries[-1].parent_pid=127
+        rig.entries.append(SimpleNamespace(pid=127,parent_pid=124))
+        rig.processes[127]=deepcopy(rig.processes[126])
+        rig.processes[127].pid=127;rig.processes[127].birth=225
+    elif fault=='missing_wrapper_parent':rig.entries[-1].parent_pid=9999
+    else:
+        original=module.authenticate_callback
+        def wrong_peer(*args,**kw):
+            kw['input_peer']=lambda:126
+            return original(*args,**kw)
+        monkeypatch.setattr(module,'authenticate_callback',wrong_peer)
+    with pytest.raises(AgentUnavailable):rig.callback()
+
+
+@pytest.mark.parametrize('change',['wrapper_birth','wrapper_image','wrapper_missing',
+    'wrapper_parent','child_parent'])
+def test_frozen_wrapper_resamples_wrapper_identity_and_edges_after_metadata(rig,monkeypatch,change):
+    from codex_watchdog import agy_observation
+    _attach_frozen_wrapper(rig,monkeypatch)
+    original=agy_observation.statusline_metadata
+    def mutated(*args):
+        result=original(*args)
+        if change=='wrapper_birth':rig.processes[126].birth=260
+        elif change=='wrapper_image':rig.processes[126].image=str(rig.executable)
+        elif change=='wrapper_missing':rig.processes.pop(126)
+        elif change=='wrapper_parent':rig.entries[-1].parent_pid=123
+        else:rig.entries[2].parent_pid=124
+        return result
+    monkeypatch.setattr(agy_observation,'statusline_metadata',mutated)
+    with pytest.raises(AgentUnavailable):rig.callback()
+
+
+def test_synthetic_windows_fixture_canonical_interpreter_preserves_strict_guard(rig,monkeypatch):
+    canonical=Path(module.sys.executable)
+    assert canonical.is_absolute() and canonical.resolve(strict=True)==canonical and not canonical.is_symlink()
+    assert rig.processes[125].image==str(canonical)
+    assert rig.callback()['callback_origin_authenticated'] is True
+    # Production safe_path(sys.executable) remains strict against non-canonical aliases.
+    non_canonical=str(canonical.parent/'..'/canonical.parent.name/canonical.name)
+    monkeypatch.setattr(module.sys,'executable',non_canonical)
+    with pytest.raises(AgentUnavailable,match='callback_inspection_unavailable'):
+        rig.callback()
+
+
+def test_synthetic_posix_symlinked_venv_shape_refused_by_strict_guard_until_canonical(rig,monkeypatch,tmp_path):
+    canonical=Path(module.sys.executable).resolve(strict=True)
+    alias=tmp_path/'venv-python'
+    try:
+        alias.symlink_to(canonical)
+    except (OSError,NotImplementedError):
+        pytest.skip('OS/sandbox does not permit symlink creation')
+    assert alias.is_symlink()
+    # Exact Spark A670 POSIX venv shape: symlinked sys.executable vs resolved process image.
+    monkeypatch.setattr(module.sys,'executable',str(alias))
+    with pytest.raises(AgentUnavailable,match='callback_inspection_unavailable'):
+        rig.callback()
+    # Restoring the single canonical interpreter in the fixture passes without weakening production guards.
+    monkeypatch.setattr(module.sys,'executable',str(canonical))
+    assert rig.callback()['callback_origin_authenticated'] is True

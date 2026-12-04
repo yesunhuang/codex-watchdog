@@ -7,6 +7,7 @@ image and cwd evidence. Unknown evidence blocks custody, not other sessions.
 import ctypes
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import time
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, vendor_session
+from .agy_native import executable_hash
 from .agy_presence import busy, presence_path
 from .antigravity_hook import safe_path
 from .antigravity_windows import private_path, trusted_tool_path
@@ -139,6 +141,183 @@ def native_owner(session, workspace, executable, *, expected=None):
         raise
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         _refuse('native_evidence_unavailable')
+
+
+def _birth_key(birth):
+    if not isinstance(birth, str):
+        _refuse('birth_invalid')
+    match = re.fullmatch(r'darwin:(\d+):(\d+)', birth)
+    if match is None:
+        _refuse('birth_invalid')
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def _darwin_parent_pid(pid):
+    if sys.platform != 'darwin' or type(pid) is not int or not 0 < pid < 2**31:
+        _refuse('parent_unavailable')
+    if pid == os.getpid():
+        return os.getppid()
+    result = subprocess.run(
+        ['/bin/ps', '-o', 'ppid=', '-p', str(pid)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=2,
+        env={'PATH': '/bin:/usr/bin', 'LANG': 'C', 'LC_ALL': 'C'},
+        check=False,
+    )
+    if result.returncode or result.stderr or not 0 < len(result.stdout) <= 64:
+        _refuse('parent_unavailable')
+    text = result.stdout.decode('ascii', errors='strict').strip()
+    if not text.isdigit():
+        _refuse('parent_unavailable')
+    parent = int(text)
+    if not 0 < parent < 2**31:
+        _refuse('parent_unavailable')
+    return parent
+
+
+def _stdin_is_pipe():
+    try:
+        return stat.S_ISFIFO(os.fstat(0).st_mode)
+    except OSError:
+        return False
+
+
+def authenticate_callback(
+    raw,
+    session,
+    workspace,
+    executable,
+    *,
+    expected_sha256,
+    database=None,
+    reader=None,
+    callback_pid=None,
+    parent_pid=None,
+    stdin_is_pipe=None,
+):
+    """Correlate live macOS status-line callback with its direct held native CLI parent.
+
+    Permits direct held native CLI parent (proved by C661) or, only for the
+    current frozen process, at most one direct same-image own bootloader parent
+    below the held native CLI parent. Resamples held owner, process identities,
+    parent edges, executable SHA, cursor, and stdin pipe after metadata. Never
+    confers tool policy or managed execution authority.
+    """
+    try:
+        injected = reader is not None
+        if not injected and (
+            callback_pid not in (None, os.getpid())
+            or parent_pid is not None
+            or stdin_is_pipe is not None
+        ):
+            _refuse('callback_live_overrides_forbidden')
+        if not injected and sys.platform != 'darwin':
+            _refuse('platform_unavailable')
+        exact_uuid(session)
+        from .agy_model_context import digest
+        digest(expected_sha256)
+        workspace, executable = safe_path(workspace), safe_path(executable)
+        callback_pid = os.getpid() if callback_pid is None else callback_pid
+        if type(callback_pid) is not int or not 0 < callback_pid < 2**31:
+            _refuse('callback_pid_invalid')
+
+        owner_fn = reader.native_owner if injected else native_owner
+        snap_fn = reader.process_snapshot if injected else process_snapshot
+        ppid_fn = (
+            parent_pid
+            if parent_pid is not None
+            else (reader.parent_pid if injected else _darwin_parent_pid)
+        )
+        vendor_fn = reader.vendor_session if injected and hasattr(reader, 'vendor_session') else vendor_session
+        hash_fn = reader.executable_hash if injected and hasattr(reader, 'executable_hash') else executable_hash
+        pipe_fn = stdin_is_pipe if stdin_is_pipe is not None else _stdin_is_pipe
+
+        started = time.monotonic()
+        if not pipe_fn():
+            _refuse('callback_stdin_not_pipe')
+        if hash_fn(executable) != expected_sha256:
+            _refuse('executable_changed')
+        before_owner = owner_fn(session, workspace, executable)
+        if not isinstance(before_owner, dict) or before_owner.get('sole_held_native_owner') is not True:
+            _refuse('native_owner_unavailable')
+        before_vendor = vendor_fn(session, workspace, database=database, allow_empty=True)
+        native = before_owner['process']
+        child = snap_fn(callback_pid)
+        callback_image = safe_path(Path(sys.executable).resolve())
+        if (
+            child.get('uid') != native.get('uid')
+            or child.get('image') != str(callback_image)
+        ):
+            _refuse('callback_image_or_uid_mismatch')
+
+        direct_pid = ppid_fn(callback_pid)
+        wrapper = None
+        if direct_pid == native['pid']:
+            pass
+        elif callback_pid == os.getpid() and getattr(sys, 'frozen', False) is True:
+            wrapper = snap_fn(direct_pid)
+            if (
+                wrapper.get('uid') != child['uid']
+                or wrapper.get('image') != child['image']
+                or ppid_fn(wrapper['pid']) != native['pid']
+            ):
+                _refuse('callback_native_origin_unproven')
+        else:
+            _refuse('callback_native_origin_unproven')
+
+        chain = [native] + ([wrapper] if wrapper is not None else []) + [child]
+        if len({item['pid'] for item in chain}) != len(chain):
+            _refuse('callback_native_origin_unproven')
+        births = [_birth_key(item.get('birth')) for item in chain]
+        if any(earlier > later for earlier, later in zip(births, births[1:])):
+            _refuse('callback_native_origin_unproven')
+
+        from .agy_observation import statusline_metadata
+        metadata = statusline_metadata(raw, session, workspace)
+
+        after_owner = owner_fn(session, workspace, executable, expected=native)
+        after_vendor = vendor_fn(session, workspace, database=database, allow_empty=True)
+        expected_direct = wrapper['pid'] if wrapper is not None else native['pid']
+        wrapper_changed = wrapper is not None and (
+            snap_fn(wrapper['pid']) != wrapper
+            or ppid_fn(wrapper['pid']) != native['pid']
+        )
+        if (
+            after_owner != before_owner
+            or after_vendor != before_vendor
+            or hash_fn(executable) != expected_sha256
+            or snap_fn(callback_pid) != child
+            or ppid_fn(callback_pid) != expected_direct
+            or wrapper_changed
+            or not pipe_fn()
+            or time.monotonic() - started > 12
+        ):
+            _refuse('callback_sample_changed')
+
+        native_writer = dict(pid=native['pid'], birth=native['birth'], image=native['image'])
+        native_cursor = {
+            key: before_vendor[key] for key in ('conversation_id', 'step_count', 'last_user_step_index')
+        }
+        return dict(
+            metadata,
+            callback_origin_authenticated=True,
+            callback_frozen_bootloader_verified=wrapper is not None,
+            platform='darwin',
+            native_writer=native_writer,
+            native_cursor=native_cursor,
+            workspace=before_owner['workspace'],
+            executable_sha256=expected_sha256,
+            observed_at=time.time(),
+            provenance='authenticated-native-statusline-observation-v1',
+            effective_policy_authenticated=False,
+            execution_authorized=False,
+        )
+    except AgentUnavailable:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        _refuse('callback_inspection_unavailable')
 
 
 def observe_session(session, workspace, executable, *, database=None):

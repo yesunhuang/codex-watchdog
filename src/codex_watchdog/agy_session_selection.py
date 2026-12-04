@@ -36,6 +36,7 @@ DEFAULT_MAX_ROWS = 4096
 DEFAULT_MEMORY_LIMIT = 256
 DEFAULT_COMPACT_BATCH = 32
 V1_BACKUP_NAME = 'session-selection.v1.before-v2.sqlite3'
+LOSS_WARNING_DB_NAME = 'session-selection-warnings.sqlite3'
 MAX_V1_BACKUP_BYTES = 32 * 1024 * 1024
 MAX_V1_MIGRATION_ROWS = 100000
 
@@ -87,6 +88,19 @@ _SCHEMA_V2 = (
 _INDEXES = {
     'selection_lru': 'CREATE INDEX selection_lru ON selections(updated_at, cid)',
     'fallback_warning_lru': 'CREATE INDEX fallback_warning_lru ON fallback_warnings(warned_at, cid)',
+}
+_LOSS_WARNING_SCHEMA = (
+    ('metadata', [('key', 'TEXT', 0, None, 1), ('value', 'TEXT', 1, None, 0)]),
+    ('loss_warnings', [
+        ('cid', 'TEXT', 0, None, 1),
+        ('identity_sha256', 'TEXT', 1, None, 0),
+        ('state_key', 'TEXT', 1, None, 0),
+        ('reason', 'TEXT', 1, None, 0),
+        ('warned_at', 'REAL', 1, None, 0),
+    ]),
+)
+_LOSS_WARNING_INDEXES = {
+    'loss_warning_lru': 'CREATE INDEX loss_warning_lru ON loss_warnings(warned_at, cid)',
 }
 
 
@@ -168,6 +182,84 @@ def _verify_schema(db, schema):
         ).fetchone()
         if row is None or row[0] != expected_sql:
             raise AgentUnavailable('selection_index_unavailable')
+
+
+def _verify_warning_schema(db):
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' LIMIT 4")}
+    if tables != {'metadata', 'loss_warnings'}:
+        raise AgentUnavailable('selection_warning_state_unknown_preserved')
+    for table, columns in _LOSS_WARNING_SCHEMA:
+        if [tuple(row[1:]) for row in db.execute('PRAGMA table_info(' + table + ')')] != columns:
+            raise AgentUnavailable('selection_warning_state_unknown_preserved')
+    for name, expected_sql in _LOSS_WARNING_INDEXES.items():
+        row = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (name,)
+        ).fetchone()
+        if row is None or row[0] != expected_sql:
+            raise AgentUnavailable('selection_warning_index_unavailable')
+
+
+@contextmanager
+def warning_database(control, *, create=True, private_check=private_path):
+    """Open or initialize the bounded durable loss-warning dedup SQLite database.
+
+    Separate from session-selection.sqlite3 so corrupt/truncated/untrusted main
+    selection bytes stay untouched while restart warning dedup remains durable.
+    Preexisting unknown, truncated, or corrupt warning files are never overwritten.
+    """
+    control = safe_path(control)
+    if not control.is_dir() or not private_check(control):
+        raise AgentUnavailable('selection_warning_control_untrusted')
+    path = safe_path(control / LOSS_WARNING_DB_NAME)
+    created_here = False
+    if not os.path.lexists(path):
+        if not create:
+            raise FileNotFoundError(path)
+        try:
+            descriptor = os.open(
+                path,
+                os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, 'O_BINARY', 0),
+                0o600,
+            )
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+            created_here = True
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not private_check(path):
+        raise AgentUnavailable('selection_warning_state_untrusted')
+    if not created_here and info.st_size == 0:
+        raise AgentUnavailable('selection_warning_state_truncated')
+    db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=0.1)
+    try:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version not in (0, 1):
+            raise AgentUnavailable('selection_warning_state_version_unsupported')
+        if version == 0:
+            if not created_here:
+                raise AgentUnavailable('selection_warning_state_uninitialized')
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
+                raise AgentUnavailable('selection_warning_state_unknown_preserved')
+            db.execute('BEGIN IMMEDIATE')
+            with db:
+                db.execute('CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+                db.execute(
+                    'CREATE TABLE loss_warnings('
+                    'cid TEXT PRIMARY KEY,'
+                    'identity_sha256 TEXT NOT NULL,'
+                    'state_key TEXT NOT NULL,'
+                    'reason TEXT NOT NULL,'
+                    'warned_at REAL NOT NULL)'
+                )
+                db.execute('CREATE INDEX loss_warning_lru ON loss_warnings(warned_at, cid)')
+                db.execute("INSERT INTO metadata(key, value) VALUES('warning_count', '0')")
+                db.execute('PRAGMA user_version=1')
+        else:
+            _verify_warning_schema(db)
+        yield db
+    finally:
+        db.close()
 
 
 def _v1_content_digest(db):
@@ -444,7 +536,7 @@ class SessionSelectionStore:
             deleted += len(stale_ids)
             for cid in stale_ids:
                 self._cache.pop(cid, None)
-                if table == 'fallback_warnings':
+                if table in ('fallback_warnings', 'loss_warnings'):
                     self._warned.pop(cid, None)
         count = max(0, _counter(db, count_key) - deleted)
         remaining_budget = batch_limit - deleted
@@ -461,7 +553,7 @@ class SessionSelectionStore:
                 count = max(0, count - len(victim_ids))
                 for cid in victim_ids:
                     self._cache.pop(cid, None)
-                    if table == 'fallback_warnings':
+                    if table in ('fallback_warnings', 'loss_warnings'):
                         self._warned.pop(cid, None)
         _set_counter(db, count_key, count)
         return deleted
@@ -574,8 +666,10 @@ class SessionSelectionStore:
                 cleared = apply()
         else:
             cleared = apply()
+        cleared_loss = False
         if next_state == 'complete':
             self._warned.pop(cid, None)
+            cleared_loss = self._clear_loss_warning(cid)
         _lru_put(
             self._cache,
             cid,
@@ -612,7 +706,7 @@ class SessionSelectionStore:
             effort=next_effort,
             observed_at=observed,
             updated=True,
-            warning_cleared=bool(cleared),
+            warning_cleared=bool(cleared or cleared_loss),
         )
 
     def record(
@@ -641,6 +735,49 @@ class SessionSelectionStore:
                 expected_identity=expected_identity,
                 allow_partial_invalidation=allow_partial_invalidation,
             )
+
+    def _clear_loss_warning(self, cid):
+        """Best-effort removal of a durable corrupt-state warning upon valid recovery."""
+        try:
+            loss_path = safe_path(self.control / LOSS_WARNING_DB_NAME)
+        except Exception:
+            return False
+        if not os.path.lexists(loss_path):
+            return False
+        try:
+            with FileLock(self.control / 'selection-warnings.lock'), warning_database(
+                self.control, create=False, private_check=self.private_check
+            ) as wdb, wdb:
+                cleared = wdb.execute('DELETE FROM loss_warnings WHERE cid=?', (cid,)).rowcount
+                if cleared:
+                    _set_counter(wdb, 'warning_count', _counter(wdb, 'warning_count') - cleared)
+                return bool(cleared)
+        except (FileNotFoundError, AgentUnavailable, OSError, sqlite3.Error, ValueError):
+            return False
+
+    def _compact_loss_warnings(self, current, retention, limit_rows, limit_batch):
+        """Best-effort bounded indexed compaction of durable corrupt-state warnings."""
+        try:
+            loss_path = safe_path(self.control / LOSS_WARNING_DB_NAME)
+        except Exception:
+            return 0
+        if not os.path.lexists(loss_path):
+            return 0
+        try:
+            with FileLock(self.control / 'selection-warnings.lock'), warning_database(
+                self.control, create=False, private_check=self.private_check
+            ) as wdb, wdb:
+                return self._compact_table(
+                    wdb,
+                    table='loss_warnings',
+                    time_col='warned_at',
+                    count_key='warning_count',
+                    cutoff=current - retention,
+                    max_rows=limit_rows,
+                    batch_limit=limit_batch,
+                )
+        except (FileNotFoundError, AgentUnavailable, OSError, sqlite3.Error, ValueError):
+            return 0
 
     def compact(self, *, now=None, stale_after=None, max_rows=None, batch_limit=None, soft=False):
         """Bounded indexed retirement of inactive selections and old warnings."""
@@ -671,17 +808,36 @@ class SessionSelectionStore:
                     max_rows=limit_rows,
                     batch_limit=limit_batch,
                 )
-                return dict(status='compacted', selections_retired=sel, warnings_retired=warn)
+            loss_warn = self._compact_loss_warnings(current, retention, limit_rows, limit_batch)
+            return dict(
+                status='compacted',
+                selections_retired=sel,
+                warnings_retired=warn,
+                loss_warnings_retired=loss_warn,
+            )
         except FileNotFoundError:
-            return dict(status='absent', selections_retired=0, warnings_retired=0)
+            loss_warn = self._compact_loss_warnings(current, retention, limit_rows, limit_batch)
+            return dict(
+                status='absent',
+                selections_retired=0,
+                warnings_retired=0,
+                loss_warnings_retired=loss_warn,
+            )
         except (AgentUnavailable, OSError, sqlite3.Error, ValueError):
             if soft:
-                return dict(status='preserved_unreadable', selections_retired=0, warnings_retired=0)
+                loss_warn = self._compact_loss_warnings(current, retention, limit_rows, limit_batch)
+                return dict(
+                    status='preserved_unreadable',
+                    selections_retired=0,
+                    warnings_retired=0,
+                    loss_warnings_retired=loss_warn,
+                )
             raise
 
-    def _emit_fallback(self, cid, id_sha, reason, now, *, db=None):
+    def _emit_fallback(self, cid, id_sha, reason, now, *, db=None, durable_loss=False):
         state_key = sha(encoded(dict(cid=cid, identity_sha256=id_sha, reason=reason)).encode())
         already = self._warned.get(cid) == (id_sha, state_key)
+        durable = db is not None
         if not already and db is not None:
             row = db.execute(
                 'SELECT identity_sha256, state_key FROM fallback_warnings WHERE cid=?', (cid,)
@@ -710,6 +866,42 @@ class SessionSelectionStore:
                                 batch_limit=self.compact_batch,
                                 exclude_cid=cid,
                             )
+        elif not already and db is None and durable_loss:
+            try:
+                with FileLock(self.control / 'selection-warnings.lock'), warning_database(
+                    self.control, create=True, private_check=self.private_check
+                ) as wdb:
+                    row = wdb.execute(
+                        'SELECT identity_sha256, state_key FROM loss_warnings WHERE cid=?', (cid,)
+                    ).fetchone()
+                    if row is not None and row[0] == id_sha and row[1] == state_key:
+                        already = True
+                    else:
+                        with wdb:
+                            existed = row is not None
+                            wdb.execute(
+                                'INSERT OR REPLACE INTO loss_warnings(cid, identity_sha256, state_key, reason, warned_at) '
+                                'VALUES(?, ?, ?, ?, ?)',
+                                (cid, id_sha, state_key, reason, now),
+                            )
+                            if not existed:
+                                count = _counter(wdb, 'warning_count') + 1
+                                _set_counter(wdb, 'warning_count', count)
+                                if count > self.max_rows:
+                                    self._compact_table(
+                                        wdb,
+                                        table='loss_warnings',
+                                        time_col='warned_at',
+                                        count_key='warning_count',
+                                        cutoff=now - self.stale_retention,
+                                        max_rows=self.max_rows,
+                                        batch_limit=self.compact_batch,
+                                        exclude_cid=cid,
+                                    )
+                    durable = True
+            except (AgentUnavailable, OSError, sqlite3.Error, ValueError):
+                # Preserve damaged/untrusted warning file bytes untouched; fall back to bounded RAM.
+                durable = False
         _lru_put(self._warned, cid, (id_sha, state_key), self.max_memory)
         return dict(
             mode='vendor_default_fallback',
@@ -718,6 +910,7 @@ class SessionSelectionStore:
             omit_model_flags=True,
             warning=None if already else WARNING_CODE,
             warning_deduplicated=already,
+            warning_durable=durable,
             fallback_reason=reason,
             may_differ_from_last_human_selection=True,
             execution_authorized=False,
@@ -760,7 +953,7 @@ class SessionSelectionStore:
                 ) as db:
                     return self._emit_fallback(cid, id_sha, 'selection_missing', current, db=db)
             except Exception:
-                return self._emit_fallback(cid, id_sha, 'selection_missing', current)
+                return self._emit_fallback(cid, id_sha, 'selection_missing', current, durable_loss=True)
 
         try:
             with FileLock(self.control / 'selection.lock'), selection_database(
@@ -808,7 +1001,7 @@ class SessionSelectionStore:
                     ),
                     self.max_memory,
                 )
-                return dict(
+                resolved = dict(
                     mode='observed_latest',
                     model=model,
                     effort=effort,
@@ -827,6 +1020,9 @@ class SessionSelectionStore:
                     cli_version=cli_version,
                     execution_authorized=False,
                 )
+            self._warned.pop(cid, None)
+            self._clear_loss_warning(cid)
+            return resolved
         except Exception:
             # Preserve corrupt/truncated/untrusted file bytes intact; never crash WatchDog.
-            return self._emit_fallback(cid, id_sha, 'selection_corrupt', current)
+            return self._emit_fallback(cid, id_sha, 'selection_corrupt', current, durable_loss=True)
