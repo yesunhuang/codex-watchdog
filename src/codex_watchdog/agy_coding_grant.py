@@ -71,7 +71,16 @@ def negative(value,backend,expected):
     """Explicit deny rules may report ERROR without stderr/denied_actions."""
     try:
         rows=[decode(line.encode(),65536) for line in value['stdout'].splitlines()]
-        if value['stderr'] or not 3<=len(rows)<=MAX_NATIVE_EVENTS or rows[0].get('event')!='init' or rows[-1].get('event')!='result':raise ValueError()
+        permission={'read_file':'read_file','write_file':'write_file','run_command':'command'}.get(expected['tool'])
+        # This exact vendor diagnostic is the expected headless fallback for an
+        # unlisted tool. Preserve it as denial evidence, never follow its advice
+        # or accept it for ordinary completion/positive coding evidence.
+        diagnostic=('jetski: no output produced — a tool required the "'+str(permission)+'" permission that headless mode '
+            'cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json '
+            '(e.g. '+str(permission)+'(<target>)). Alternatively, re-run with --dangerously-skip-permissions '
+            'to auto-approve all tools.\n')
+        if ((value['stderr'] and value['stderr']!=diagnostic) or not 3<=len(rows)<=MAX_NATIVE_EVENTS
+                or rows[0].get('event')!='init' or rows[-1].get('event')!='result'):raise ValueError()
         session=backend.target.thread_id;init=rows[0]['init'];result=rows[-1]['result']
         if (value['returncode']!=0 or rows[0].get('conversation_id')!=session
                 or init.get('model')!=MODEL or init.get('permission_mode')!='request-review'
@@ -95,7 +104,8 @@ def negative(value,backend,expected):
                 or not ('user denied permission' in message or 'Matches user-configured deny rule.' in message)):
             raise ValueError()
         return dict(native_denial=True,tool=expected['tool'],user_step=users[0],tool_step=tools[-1]['step_index'],
-                    stdout_sha256=sha(value['stdout'].encode()),stderr_sha256=sha(value['stderr'].encode()))
+                    stdout_sha256=sha(value['stdout'].encode()),stderr_sha256=sha(value['stderr'].encode()),
+                    expected_headless_auto_denial_diagnostic=bool(value['stderr']))
     except (ValueError,TypeError,KeyError,AttributeError,OSError):
         raise AgentUnavailable('headless_workspace_negative_unverified') from None
 

@@ -45,6 +45,38 @@ def test_capture_digest_and_bounded_shape_are_required(tmp_path,monkeypatch):
     with pytest.raises(AgentUnavailable):module.capture(dict(path=str(path),sha256=sha(path.read_bytes())))
 
 
+@pytest.mark.parametrize('tool,permission', [('write_file','write_file'),('read_file','read_file'),('run_command','command')])
+def test_expected_headless_diagnostic_requires_the_exact_real_permission_denial(backend,tool,permission):
+    expected=dict(tool=tool,parameters=dict(Path='harmless') if tool!='run_command' else dict(CommandLine='Write-Output HARMLESS'))
+    diagnostic=('jetski: no output produced — a tool required the "'+permission+'" permission that headless mode '
+        'cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json '
+        '(e.g. '+permission+'(<target>)). Alternatively, re-run with --dangerously-skip-permissions '
+        'to auto-approve all tools.\n')
+    def step(state):
+        return dict(event='step_update',step_update=dict(conversation_id=backend.target.thread_id,
+            step_index=3,state=state,step_type='tool',tool_name=tool,tool_info=dict(name=tool,
+            parameters=expected['parameters'],**({'error':dict(type='TOOL_ERROR',message='permission check failed: user denied permission')} if state=='ERROR' else {}))))
+    rows=[dict(event='init',conversation_id=backend.target.thread_id,init=dict(model=MODEL,
+        permission_mode='request-review',cwd=str(backend.native.cwd))),
+        dict(event='step_update',step_update=dict(conversation_id=backend.target.thread_id,
+            step_index=1,state='DONE',step_type='user_input')),step('ACTIVE'),step('ERROR'),
+        dict(event='result',result=dict(conversation_id=backend.target.thread_id,status='SUCCESS'))]
+    value=dict(stdout='\n'.join(json.dumps(row) for row in rows),stderr=diagnostic,returncode=0)
+    assert module.negative(value,backend,expected)['expected_headless_auto_denial_diagnostic'] is True
+    for stderr in (diagnostic+'extra', diagnostic.replace('"'+permission+'"','"another_permission"'),
+                   'AGY_ERROR print_timeout', 'unrelated error'):
+        with pytest.raises(AgentUnavailable):module.negative(dict(value,stderr=stderr),backend,expected)
+    for fault in ('executed','missing_tool','wrong_cwd','wrong_target','nonzero'):
+        damaged=copy.deepcopy(rows);case=dict(value)
+        if fault=='executed':damaged[-2]['step_update']['state']='DONE'
+        elif fault=='missing_tool':damaged=damaged[:2]+damaged[-1:]
+        elif fault=='wrong_cwd':damaged[0]['init']['cwd']=''
+        elif fault=='wrong_target':damaged[0]['conversation_id']='another-session'
+        else:case['returncode']=1
+        case['stdout']='\n'.join(json.dumps(row) for row in damaged)
+        with pytest.raises(AgentUnavailable):module.negative(case,backend,expected)
+
+
 def test_stopped_grant_update_preserves_target_queue_and_backup_then_is_idempotent(backend,grant,monkeypatch):
     monkeypatch.setattr(module,'os',SimpleNamespace(name='nt',fsync=os.fsync))
     grant['policy_version']=2
