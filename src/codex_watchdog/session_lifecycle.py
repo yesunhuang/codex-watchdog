@@ -101,7 +101,8 @@ class SessionLifecycle:
                 fallback = options.chat_id if provider == "lark" else options.destination
                 thread_store = getattr(self.notifier, provider + "_thread_store")
             try:
-                destination = SessionRoutes(thread_store, provider=provider, scope=scope).destination(workspace.session_id) or fallback
+                route_target = getattr(workspace, 'relay_target', None) if provider == 'slack' else None
+                destination = SessionRoutes(thread_store, provider=provider, scope=scope).destination(route_target or workspace.session_id) or fallback
                 route = sha256_text(json.dumps(dict(session_id=workspace.session_id,
                     provider=provider, scope=scope, destination=destination), sort_keys=True))
                 if self._store().claim_hello(workspace.session_id, provider, scope, route):
@@ -129,10 +130,12 @@ class SessionLifecycle:
                 raise ValueError('lifecycle_adapter_identity_mismatch')
         label = notification_workspace_label(workspace.workspace_id, str(workspace.repo_root))
         agent_label = 'Antigravity headless' if target.agent_kind == 'agy-headless' else 'Codex'
+        subject = ("[WatchDog] Antigravity CLI monitoring active" if target.agent_kind == 'agy-headless'
+                   else f"[Codex Watchdog] {label} monitoring active")
         event = NotificationEvent(workspace_id=workspace.workspace_id, event_type="session_hello",
             transition_fingerprint=sha256_text(json.dumps(dict(session_id=workspace.session_id,
                 generation=state["generation"], providers=providers), sort_keys=True)),
-            subject=f"[Codex Watchdog] {label} monitoring active",
+            subject=subject,
             message=f"Hello. Monitoring is active for this existing {agent_label} session. Reply here to send a new command; previous expired threads remain closed.",
             relay_target=target,
             provider_filter=tuple(providers), source_born=min(original_births))

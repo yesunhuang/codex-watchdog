@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -298,6 +300,43 @@ def test_git_subprocess_is_noninteractive_and_scrubs_config_injection(
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
     assert environment["GIT_OPTIONAL_LOCKS"] == "0"
     assert environment["SSH_ASKPASS_REQUIRE"] == "never"
+    if os.name == "nt":
+        assert captured["creationflags"] & subprocess.CREATE_NO_WINDOW
+        assert captured["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
+        assert captured["startupinfo"].wShowWindow == subprocess.SW_HIDE
+    else:
+        assert "creationflags" not in captured
+        assert "startupinfo" not in captured
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console creation regression")
+def test_detached_git_runner_child_has_no_console_and_keeps_output(tmp_path: Path) -> None:
+    # Use a native child probe under the adapter's actual launch options. Its
+    # parent has no inherited console, matching the detached production poller.
+    # A missing CREATE_NO_WINDOW would allocate a real console despite pipes.
+    probe = tmp_path / "detached_git_probe.py"
+    probe.write_text(
+        "import json,subprocess,sys\n"
+        "from pathlib import Path\n"
+        "from codex_watchdog.git_adapter import LocalGitAdapter\n"
+        "def runner(argv,**options):\n"
+        "    return subprocess.run([sys.executable,'-I','-B','-c',"
+        "'import ctypes,json; print(json.dumps(dict(console_window=ctypes.windll.kernel32.GetConsoleWindow(),output=\\\"preserved\\\")))'],**options)\n"
+        "result=LocalGitAdapter(runner=runner)._run(Path(sys.argv[1]),'status','--porcelain')\n"
+        "assert result.returncode==0 and not result.stderr\n"
+        "print(result.stdout,end='')\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    completed = subprocess.run(
+        [sys.executable, "-B", str(probe), str(tmp_path)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        env=environment, timeout=15, check=True,
+        creationflags=subprocess.DETACHED_PROCESS,
+    )
+    assert completed.stderr == ""
+    assert json.loads(completed.stdout) == {"console_window": 0, "output": "preserved"}
 
 
 def test_strict_oid_and_nonnegative_topology_counts_fail_closed(

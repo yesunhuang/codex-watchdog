@@ -9,6 +9,20 @@ and launcher capability.
 
 ## Support matrix
 
+The official CLI is the primary Antigravity backend. The existing VS Code
+observer remains an optional legacy outbound route; it is not removed or
+disabled. CLI adoption is a backend substitution goal, not a claim that the
+3.1 text-only tier already matches Codex. See the [specific parity matrix](antigravity-parity.md).
+
+The unreleased source has qualified Windows existing-CLI enrollment, terminal
+return and an explicitly granted Git-to-code-to-Slack prototype. Its guarded
+test proves AppContainer execution and specific denied operations; Windows
+outside-profile read visibility still applies. Genuine human and authorized-bot
+coding replies also passed on the same project. General onboarding and
+release/upgrade gates remain pending; other hosts/grants cannot inherit that
+per-workspace acceptance. Detached workers suppress Git terminal windows but
+have no accepted reboot/logoff/pre-login persistence guarantee.
+
 | Execution mode | Current level | What is verified | What remains |
 | --- | --- | --- | --- |
 | Google Antigravity official VS Code extension, Windows | **Opt-in observer** | Authenticated callback and bounded normal no-tool span; existing notification routes with at-most-once claims | Original-extension replies, approvals and idle external wake unavailable; see the [observer guide](antigravity-observer.md) |

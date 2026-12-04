@@ -83,8 +83,39 @@ def build_parser() -> argparse.ArgumentParser:
     agy_init.add_argument('--executable', type=_path, required=True)
     agy_init.add_argument('--sha256', required=True)
     agy_init.add_argument('--configuration-sha256', required=True)
-    for name in ('agy-headless-status', 'agy-headless-config-status', 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):
+    agy_init.add_argument('--snapshot-version',type=int,choices=(1,2),default=2)
+    agy_init.add_argument('--registry', type=_path)
+    agy_enroll=commands.add_parser('agy-headless-enroll',help='bind an EXISTING exact CLI UUID; never creates a conversation')
+    agy_enroll.add_argument('--workspace',type=_path,required=True)
+    agy_enroll.add_argument('--native-cwd',type=_path,required=True)
+    agy_enroll.add_argument('--conversation',required=True)
+    agy_enroll.add_argument('--executable',type=_path,required=True)
+    agy_enroll.add_argument('--sha256',required=True)
+    agy_enroll.add_argument('--configuration-sha256',required=True)
+    agy_enroll.add_argument('--native-owner',type=_path,help='private exact native PID/birth/image JSON, required while interactive')
+    agy_enroll.add_argument('--workspace-grant',type=_path,help='explicit experimental scoped coding grant JSON')
+    agy_enroll.add_argument('--registry',type=_path)
+    agy_grant=commands.add_parser('agy-headless-update-grant',help='explicit stopped-owner coding grant update; no native call')
+    agy_grant.add_argument('--workspace-grant',type=_path,required=True)
+    agy_grant.add_argument('--acceptance',type=_path,required=True,help='private bounded native evidence descriptor')
+    agy_grant.add_argument('--registry',type=_path)
+    agy_relink=commands.add_parser('agy-headless-relink-native',help='relocate identical approved CLI bytes under a stopped owner; never re-pin')
+    agy_relink.add_argument('--executable',type=_path,required=True)
+    agy_relink.add_argument('--registry',type=_path)
+    for name in ('agy-headless-status', 'agy-headless-show', 'agy-headless-list', 'agy-headless-register',
+                 'agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return', 'agy-headless-config-status',
+                 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):
         agy = commands.add_parser(name, help='separate opt-in headless backend; never attaches to a GUI')
+        if name in ('agy-headless-register', 'agy-headless-list'):
+            agy.add_argument('--registry', type=_path)
+        if name=='agy-headless-config-status':
+            agy.add_argument('--snapshot-version',type=int,choices=(1,2),default=2)
+        if name == 'agy-headless-list':
+            agy.add_argument('--after', default='')
+            agy.add_argument('--limit', type=int, default=20)
+        if name in ('agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return'):
+            agy.add_argument('--worker-epoch', required=True)
+            agy.add_argument('--request-id', required=True)
         if name == 'agy-headless-run':
             agy.add_argument('--diagnostic-capture', action='store_true', help='retain bounded private native streams for acceptance')
             agy.add_argument('--once', action='store_true')

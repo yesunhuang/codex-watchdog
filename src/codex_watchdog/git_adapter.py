@@ -689,6 +689,14 @@ class LocalGitAdapter:
             GCM_INTERACTIVE="Never",
             SSH_ASKPASS_REQUIRE="never",
         )
+        launch_options = {}
+        if os.name == "nt":
+            # Git for Windows' launcher may create further console children.
+            # Suppress both the direct console and inherited window display.
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            launch_options.update(creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=startup)
         return self.runner(
             [self.git_executable, "-C", str(root), *arguments],
             capture_output=True,
@@ -699,6 +707,7 @@ class LocalGitAdapter:
             timeout=self.timeout_seconds,
             check=False,
             env=environment,
+            **launch_options,
         )
 
     @staticmethod

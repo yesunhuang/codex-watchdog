@@ -86,6 +86,7 @@ def main() -> None:
     shutil.copy2(ROOT / "LICENSE", package / "LICENSE")
     shutil.copy2(ROOT / "docs/MACOS_PACKAGE.md", package / "MACOS_PACKAGE.md")
     shutil.copy2(ROOT / "docs/antigravity-headless.md", package / "antigravity-headless.md")
+    shutil.copy2(ROOT / "docs/antigravity-parity.md", package / "antigravity-parity.md")
     shutil.copy2(ROOT / "docs/FEISHU_LARK.md", package / "FEISHU_LARK.md")
     shutil.copy2(ROOT / "docs/MESSAGING_SETUP.md", package / "MESSAGING_SETUP.md")
     shutil.copy2(ROOT / "docs/SETUP.md", package / "SETUP.md")

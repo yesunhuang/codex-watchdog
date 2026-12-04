@@ -40,7 +40,8 @@ VS Code Codex sessions. It connects people, agents, machines, and communication
 surfaces without asking a team to move into another agent platform, runtime,
 dashboard, database, scheduler, or mandatory central manager.
 
-The opt-in Windows observer for Google's official Antigravity VS Code extension
+The official Antigravity CLI is the primary Google-agent backend. The existing
+opt-in Windows observer for Google's official Antigravity VS Code extension
 reports completed turns through existing notification routes. Original-extension
 replies, approvals and idle external wake remain unavailable; see the
 [observer guide](docs/antigravity-observer.md).
@@ -51,6 +52,9 @@ Its initial permission tier accepts inline text only. Native Windows E2Es are
 verified; macOS/Linux vendor integration remains unverified. Existing Codex
 profiles and provider authorization are reused. See the
 [headless setup guide](docs/antigravity-headless.md).
+An experimental Windows project tier enrolls an existing CLI session for scoped
+read/edit/test work through Slack and Git. It requires an explicit workspace grant
+and native acceptance; see the [capability matrix](docs/antigravity-parity.md).
 
 The core idea is simple: mature tools already solve their own jobs well. GitHub is
 good at durable collaborative state and audit history. Slack, Feishu/Lark, and QQ

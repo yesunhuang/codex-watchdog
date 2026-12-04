@@ -22,6 +22,14 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setattr(module, 'owner_identity', lambda: dict(host='fixture', user='fixture'))
     monkeypatch.setattr(module, 'process_identity', lambda pid: dict(pid=pid, birth='fixture-birth'))
     monkeypatch.setattr(module, 'private_path', lambda path: True)
+    from codex_watchdog import agy_catalog
+    monkeypatch.setattr(agy_catalog, 'private_path', lambda path: True)
+    # Synthetic sessions must not reserve custody in the real user's catalog.
+    # Canonical per-test paths also avoid hosted HOME/LOCALAPPDATA aliases.
+    monkeypatch.setattr(agy_catalog, 'registry_path', lambda: tmp_path.resolve()/'catalog/targets.sqlite3')
+    from codex_watchdog import agy_handoff
+    for reader in (agy_catalog, agy_handoff):
+        monkeypatch.setattr(reader, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))
     monkeypatch.setattr(module, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))
     from codex_watchdog import antigravity_hook
     monkeypatch.setattr(antigravity_hook, 'read_json', lambda path, limit: json.loads(Path(path).read_text('utf8')))
@@ -34,6 +42,8 @@ def backend(tmp_path, monkeypatch):
     inline.mkdir()
     native = SimpleNamespace(cwd=inline, executable=tmp_path/'agy', executable_sha256='a'*64,
         configuration_sha256='b'*64, preflight=lambda: None,
+        session_policy=lambda:module.POLICY,extra_cli_args=lambda:[],
+        check_session=lambda session: None,
         run=lambda *args, **kwargs: dict(outcome='completed', conversation_id=session,
             response='AGY_HEADLESS_BOUND', response_sha256='c'*64))
     initialize(tmp_path/'runtime', workspace, native, version='fixture')
@@ -167,6 +177,41 @@ def test_corrupt_historical_child_projection_does_not_gate_new_input_or_get_eras
 def test_bootstrap_claim_left_by_crash_never_recreates_conversation(backend):
     with pytest.raises(AgentUnavailable, match='new_private_runtime'):
         initialize(backend.runtime, Path(backend.binding['workspace']), backend.native, version='fixture')
+
+
+def test_corrupt_old_projection_does_not_block_fifo_admission_during_own_live_child(backend,monkeypatch):
+    from codex_watchdog import agy_presence
+    projection=backend.directory/'native-child.json';projection.write_bytes(b'{historical-corrupt')
+    presence=[False];alive=[True];original=module.process_identity
+    def identity(pid):
+        if pid==123 and not alive[0]:raise AgentUnavailable('headless_process_unavailable')
+        return original(pid)
+    monkeypatch.setattr(module,'process_identity',identity)
+    monkeypatch.setattr(agy_presence,'busy',lambda session:presence[0])
+    def native(prompt,**kwargs):
+        kwargs['before_feed'](identity(123));presence[0]=True
+        assert backend._current_child_busy()
+        with backend.admission_guard(backend.target):
+            backend.dispatch_target(backend.target,'during-own-child','next input','slack_reply')
+        presence[0]=False;alive[0]=False
+        return dict(outcome='uncertain',reason='fixture_terminal_no_replay')
+    backend.native.run=native
+    with backend.own_worker():
+        with backend.admission_guard(backend.target):backend.dispatch_target(backend.target,'first','first','slack_reply')
+        assert backend.work_once(SimpleNamespace())['outcome']=='uncertain'
+        assert backend.queue.summary()=={'uncertain':1,'queued':1}
+        assert not backend._current_child_busy()
+    assert projection.read_bytes()==b'{historical-corrupt'
+
+
+def test_stale_in_memory_child_cannot_admit_against_an_external_native_writer(backend,monkeypatch):
+    from codex_watchdog import agy_presence
+    monkeypatch.setattr(agy_presence,'busy',lambda session:True)
+    with backend.own_worker():
+        backend._live_child=dict(pid=123,birth='wrong generation')
+        with pytest.raises(AgentUnavailable):
+            with backend.admission_guard(backend.target):pytest.fail('foreign live native writer')
+        assert backend._live_child is None and backend.queue.summary()=={}
 
 
 def test_reuse_saved_multi_provider_slack_portion_without_reconfiguration(backend, monkeypatch):

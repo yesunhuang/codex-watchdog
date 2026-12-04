@@ -23,6 +23,56 @@ linux = pytest.mark.skipif(sys.platform != "linux", reason="actual Linux /proc f
 SID = "11111111-2222-4333-8444-555555555555"
 
 
+@pytest.mark.parametrize("state", ["Z", "X"])
+def test_census_exit_transition_requires_positive_terminal_observation(monkeypatch, state):
+    row = dict(pid=12345, state=state, nonexecuting=True)
+    observations = iter([FileNotFoundError(), FileNotFoundError(), row])
+    sleeps = []
+    def observe(pid):
+        assert pid == 12345
+        value = next(observations)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    monkeypatch.setattr(helper, "proc_record", observe)
+    monkeypatch.setattr(helper.time, "sleep", sleeps.append)
+    result, vanished = helper._census_record(SimpleNamespace(name="12345", exists=lambda: True))
+    assert result == row and vanished is False
+    assert sum(sleeps) <= .02
+
+
+def test_census_missing_exe_never_retires_a_still_live_unknown_process(monkeypatch):
+    calls, sleeps = [], []
+    def unavailable(pid):
+        calls.append(pid)
+        raise FileNotFoundError("image unavailable while PID remains")
+    monkeypatch.setattr(helper, "proc_record", unavailable)
+    monkeypatch.setattr(helper.time, "sleep", sleeps.append)
+    with pytest.raises(AssertionError, match="live fixture census image unavailable"):
+        helper._census_record(SimpleNamespace(name="12345", exists=lambda: True))
+    assert 1 < len(calls) <= 3 and sum(sleeps) <= .02
+
+
+def test_census_missing_image_requires_actual_pid_absence(monkeypatch):
+    def absent(pid):
+        raise FileNotFoundError()
+    monkeypatch.setattr(helper, "proc_record", absent)
+    assert helper._census_record(SimpleNamespace(name="12345", exists=lambda: False)) == (None, True)
+
+
+def test_census_recovered_live_image_remains_live(monkeypatch):
+    row = dict(pid=12345, state="R", nonexecuting=False, image=[1, 2])
+    observations = iter([FileNotFoundError(), row])
+    def observe(pid):
+        value = next(observations)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    monkeypatch.setattr(helper, "proc_record", observe)
+    monkeypatch.setattr(helper.time, "sleep", lambda seconds: None)
+    assert helper._census_record(SimpleNamespace(name="12345", exists=lambda: True)) == (row, False)
+
+
 @pytest.fixture
 def native_census_available():
     tracker = helper.FixtureSenders.__new__(helper.FixtureSenders)

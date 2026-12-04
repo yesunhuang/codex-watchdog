@@ -295,11 +295,16 @@ class SlackReplyRelay(ExactThreadRelay):
         target, destination, fingerprint = claim
         if target.agent_kind == 'google_antigravity_vscode':
             return False
+        agent_label = 'Antigravity CLI conversation' if target.agent_kind == 'agy-headless' else 'Codex session'
         text = slack_message_with_host(
             f"Hello! Binding successful. "
             f"Workspace: {target.workspace_id}, Session: {target.thread_id}. "
-            f"Reply in this thread to send messages to this exact Codex session."
+            f"Reply in this thread to send messages to this exact {agent_label}."
         )
+        if target.agent_kind == 'agy-headless':
+            from .agy_presentation import identity_header
+            text = ('Hello! Binding successful.\n' + identity_header(self.runtime, target, mapped=True)
+                    + '\nReply in this thread to send messages to this exact Antigravity CLI conversation.')
         try:
             resp = client.chat_postMessage(
                 channel=destination,

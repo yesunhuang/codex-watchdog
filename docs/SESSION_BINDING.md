@@ -11,6 +11,33 @@ Codex session. Other sessions, including sessions in the same repository, keep
 their own destinations. New sessions use the configured default. Routes are not
 synchronized between machines.
 
+## Antigravity CLI: enrollment and Slack destinations
+
+The experimental `agy-headless` backend has two separate bindings. Explicit
+`agy-headless-enroll --conversation <full-uuid>` enrolls an existing official CLI
+conversation in its exact workspace; see [CLI parity](antigravity-parity.md).
+It does not choose a Slack destination.
+
+For an already mapped CLI notification, an authorized human can reply
+`bind #channel` (a Slack channel mention), or `unbind` to restore the configured
+default. Use only a destination that the operator has authorized for this session
+and where the existing bot is a member. The control consumes its active one-shot
+parent, and a successful bind posts one new reply-enabled hello in the destination.
+The control is not a model prompt. A closed or expired parent cannot issue it.
+
+Headless route and control records use version 2, retaining agent kind, full UUID,
+workspace and owner generation. Lookups require the current runtime binding and
+OS owner. A compatible 3.1.0 bootstrap route can be read without rewriting it;
+the next explicit control stores the full target while preserving unknown choices.
+Ambiguous legacy records refuse. Existing Codex route records retain their format.
+Neither operation copies human ACLs or bot grants into a different session.
+The existing last four valid tickets, 72-hour expiry and no-replay rules apply.
+
+Bind/reply/restart/unbind fixtures cover the CLI route. A real provider channel
+move remains a separate acceptance gate requiring an approved disposable
+destination and a current active mapped parent; fixtures do not establish it.
+Headless destination binding for other providers remains deferred.
+
 ## Move Feishu/Lark or QQ notifications
 
 1. Reply/quote **bind** on an active WatchDog notification for the desired session.

@@ -1,0 +1,210 @@
+# Codex and Antigravity CLI capability parity
+
+The official `agy` CLI is the primary Google-agent entrypoint. The goal is the
+same WatchDog collaboration behavior with a different native backend. Existing
+Google VS Code observer installations remain optional legacy outbound observers;
+no plugin or historical conversation is removed or merged.
+
+**Released 3.1.0 is a text-only Slack/Git relay, not coding-agent parity.**
+The source increment below is unreleased. Native discovery and a disposable
+text-only terminal handoff have Windows receipts. Existing-session enrollment
+and same-ID terminal return also have disposable-project Windows receipts.
+Coding remains experimental. A versioned per-workspace policy has native Windows
+read/edit/test, AppContainer and Git-to-code-to-Slack evidence. Dispatch requires
+matching private acceptance; other grants stay blocked. Earlier strict-policy
+denials remain terminal. Real human and independently authorized bot coding replies
+also passed on that same Windows conversation, each with one mapped result.
+General onboarding, package/upgrade gates and full parity remain unaccepted.
+
+| Contract | Existing Codex route | Released `agy-headless` 3.1.0 | Current CLI source increment / remaining gap |
+| --- | --- | --- | --- |
+| Exact new conversation identity | Implemented + native verified | Implemented + native Windows verified, full UUID and generation | Preserved; never use latest-session fallback |
+| Enroll an existing ordinary interactive conversation | Implemented + native verified for supported Codex ownership | Missing | Implemented + native Windows verified for one existing disposable-project CLI UUID: exact cwd, OS user, held native presence, no bootstrap/model call, idempotent same generation and queue |
+| Read-only exact session status | Implemented + native verified | Basic binding/status | Implemented + native Windows metadata verified: workspace identities, indexed vendor UUID/cwd/cursor, current held worker, pinned model, Git route and bounded active Slack mappings |
+| Multiple project session discovery | Implemented + native verified | Explicit isolated runtimes | Source-only / fixture: explicit registry, indexed cursor pagination, invalid target isolation; no whole-home/history scan |
+| Restore exact UUID after worker disappearance | Implemented + native verified | Durable binding and terminal attempted inputs | Existing mapping retained; source adds stable directory identity for new bindings. Native restarted disposable worker retains the same vendor UUID; no old attempt replay |
+| Native terminal use and return | Implemented + native verified on supported paths | Missing | Implemented + native Windows verified for both disposable headless-created and existing standalone UUIDs: original history, tracked normal exit0 and safe return. The existing-project test does not establish coding completion |
+| Native Stop/output/continuation | Native hooks, exact correlated Stop and continuation | Native stream result + user/response step correlation | CLI result is not a Codex Stop callback. Full shared output/continuation behavior still needs native acceptance |
+| Git wake to explain tip metadata | Implemented + native verified | Implemented + native Windows verified | Preserved current-tip coalescing and terminal claims |
+| Git wake to read/edit project and run a test | Implemented + native verified | Missing: tools denied; empty native cwd | Implemented + native Windows verified on an existing disposable-project UUID: new upstream event, live README/code reads, scoped edit, guarded test and once-only mapped Slack result. No WatchDog Git writes or automatic upstream checkout |
+| Slack human reply | Implemented + native verified | Implemented + native Windows verified | Real allowlisted human read/edit/test completed in the same enrolled Windows session; once-only result independently read back |
+| Slack authorized bot instruction | Implemented + native verified for exact grants | Shared checks/source coverage; no blanket imported Codex grant | Real owner-created exact-session grant and one authenticated peer-bot request completed read/edit/test; result independently read back. A new UUID inherits no bot grants |
+| Feishu/Lark replies | Implemented + native verified in accepted Codex topologies | Missing in headless worker services | Deferred by owner; outside this round's acceptance |
+| OneBot/QQ replies | Existing opt-in transport | Missing in headless worker services | Deferred by owner; outside this round's acceptance |
+| SMTP outbound | Existing notification adapter | Existing generic SMTP fallback is retained by the Slack selector | New headless adaptation/acceptance deferred by owner; SMTP is outbound |
+| Sender roles, provider ACLs and grants | Shared exact target enforcement | Shared Slack enforcement; agent kind/generation explicit | Preserve existing checks. Codex grants are not blanket Google tool permission |
+| Last four / 72-hour tickets, one-shot closure | Implemented + native verified | Shared paths + native Windows Slack receipts | Preserved; closed/expired tickets remain untracked |
+| Dormant Hello and explicit activation | Implemented + native verified | Shared lifecycle, explicit activation | Native Windows coding target Hello delivered to its own mapped Slack thread; restart preserves the existing Hello claim |
+| Same-session multiperson coordination | Allowlisted/exact granted actors, one native writer | Shared Slack actor checks and native FIFO | Native coding-tier multiperson E2E missing; grants must remain exact |
+| Model selection | Provider-specific supported configuration | Exact pinned Neon High, strict text policy | Configurable eligible-model selection beyond this pin is missing; no implicit alias/fallback |
+| Background custody and queued input | Supported native owners and queues | Separate current-user worker; bounded FIFO | Native Windows existing-TUI custody and return; source/fixtures cover shared session reservation, held worker resources, queued handoff, crash-left refusal and forward-only cursor. Legacy unregistered workers require upgrade/custody qualification |
+| Tool approvals and sandbox | Codex native permissions | Inapplicable to the deliberately tool-denied tier | Native Windows v2: AppContainer and guarded test; outside-file/private-dummy-read/destructive/unlisted-approval/inherited-command denials. Own-bot Slack feedback rejected without native admission. Windows read-visibility limits apply below |
+| Windows vendor operation | Native verified | Native verified for text-only Slack/Git | Existing-project enrollment/return and scoped Git/human/bot code actions verified; general onboarding and release gates remain incomplete |
+| macOS/Linux vendor operation | Supported Codex evidence varies by topology | Source/package fixtures only | Real `agy` native integration unverified; no vendor parity claim from Python CI |
+| Upgrade and current/future work preservation | Required accepted release gates | Actual predecessor-profile/package gates retained | New source is unreleased; full CI/packages/upgrades/native gates must pass before a new version |
+
+## Source session and handoff commands
+
+These commands belong to the **unreleased source increment**, not the 3.1.0
+download. `status/show` perform no model call, create no session and do not read
+vendor titles, prompts or transcripts. Vendor UUID lookup uses its metadata
+primary key; an absent/foreign/wrong-workspace row refuses rather than starting
+another conversation. Routing Git workspace and actual native cwd are shown
+separately for the legacy text-only tier.
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-status
+codex-watchdog --runtime <runtime> agy-headless-show
+codex-watchdog --runtime <runtime> agy-headless-register
+codex-watchdog agy-headless-list --limit 20
+codex-watchdog agy-headless-list --after <returned-cursor> --limit 20
+```
+
+Registration indexes an already bound target; it does not adopt an arbitrary
+vendor conversation, create a provider grant or make a native call. New bindings
+record both routing and native directory identities. List is read-only and does
+not create a missing registry. Each target's metadata refusal is isolated.
+
+`agy-headless-enroll` explicitly binds an **existing full CLI UUID**. It never
+calls the model or creates a replacement conversation. Native presence held by
+an interactive CLI requires a private `--native-owner` JSON record containing
+its exact PID, birth and image; the kernel holder and current OS user must match.
+The worker starts paused until that process exits and an explicit return passes.
+An identical retry preserves the existing target, generation, grant and queue.
+A duplicate session reservation, incomplete enrollment, foreign owner, wrong cwd
+or missing vendor UUID refuses. New cooperating workers share custody across
+runtimes; this does not make an unupgraded/unregistered 3.1.0 worker participate
+in the new protocol. Preserve/register known bindings and qualify upgrades before
+using new enrollment alongside older workers.
+
+```text
+codex-watchdog --runtime <new-private-runtime> agy-headless-enroll --workspace <routing-workspace> --native-cwd <exact-native-cwd> --conversation <full-existing-uuid> --executable <agy> --sha256 <reviewed-exe-pin> --configuration-sha256 <v2-pin> --native-owner <private-process-json>
+codex-watchdog agy-headless-config-status --snapshot-version 2
+```
+
+The default text tier still requires an empty nonrepository native cwd. The
+experimental project tier additionally requires `--workspace-grant` naming a
+private, explicit per-workspace grant: owner/directory/model/context identities,
+read-write project scope, authorization reference and an immutable external test
+runner plus toolchain pins. It enables no provider/native dispatch while native
+acceptance is incomplete. No Codex grant is imported and no global permissions
+are changed. The prototype's test runner must establish real AppContainer
+containment before importing editable project code; flags alone are insufficient.
+
+### Experimental coding policy v2 and explicit grant update
+
+The initial strict policy prompted or denied tools and is not accepted for
+unattended coding. Version2 explicitly selects `request-review` plus
+`accept-edits`, scoped file rules, one exact test command and the sandbox flag.
+Unlisted commands keep their review/denial fallback. This does not enable auto
+mode, all sandbox commands or universal permission skipping. Every inherited
+Shared allow is added to this session's deny list, so another application's
+grant cannot silently expand project authority. Overlap may block a project;
+global rules are never removed to force acceptance.
+
+An operator can explicitly update a stopped experimental binding while keeping
+its exact UUID, generation, enrollment claim and queue:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-update-grant --workspace-grant <private-v2-grant-json> --acceptance <private-evidence-descriptor-json>
+```
+
+The bounded descriptor names hashed private native captures for this exact
+binding/configuration/policy: a positive guarded test and five distinct permission
+negatives. The update verifies saved captures without a new model call, backs up
+the binding and records a durable claim and acceptance. The worker must be
+stopped, its old process absent, handoff returned and vendor conversation idle.
+Identical successful retries preserve state. An incomplete crash-left update
+refuses and retains its backup/evidence for explicit reconciliation. This is an
+advanced unreleased prototype, not general onboarding or predecessor upgrade
+acceptance.
+
+Completion parsing verifies session/model/cwd/mode, current user/response steps,
+scoped read/write/edit tools, the exact command and guarded test output. Any tool
+ERROR, diagnostic, denied action, unknown tool or missing proof stays uncertain.
+An explicit deny can report ERROR without stderr or `denied_actions`; SUCCESS
+does not override it. A saved capture can gain a separate audit receipt; old
+automatic claims and uncertainty are never erased or replayed.
+
+On Windows the vendor sandbox can still read folders outside the user profile.
+Native tests establish AppContainer execution, private dummy-file denial and
+outside-write denial, not universal outside-project read isolation. Use an
+explicitly trusted project/test runner within that documented OS boundary.
+Real macOS/Linux vendor coding execution remains unverified.
+
+### Terminal handoff
+
+For the source handoff prototype, select the exact current worker epoch and a
+fresh request UUID. Run these commands in the same authenticated local account:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-handoff --worker-epoch <current-epoch> --request-id <fresh-uuid>
+codex-watchdog --runtime <runtime> agy-headless-status
+codex-watchdog --runtime <runtime> agy-headless-attach --worker-epoch <current-epoch> --request-id <same-request-uuid>
+codex-watchdog --runtime <runtime> agy-headless-return --worker-epoch <current-epoch> --request-id <same-request-uuid>
+```
+
+Wait for `ready` before the attach. The managed attach opens the exact full UUID
+in the validated native cwd, records its native PID/birth, inherits the ordinary
+terminal and waits for positive CLI exit. VS Code's integrated terminal is an
+ordinary interface for this command. The binding's pinned policy is retained. Status offers
+the exact vendor command only after positive readiness; using managed attach is
+required for its tracked exit receipt. No automatic dispatch resumes merely
+because a CLI appears idle or a worker restarts. Incoming admitted messages stay
+queued while dispatch is paused. A stale epoch, unknown launch, live CLI,
+untracked native turn or backward cursor refuses that session's return.
+
+The first interactive vendor launch may require the user's Terms/data-use
+choice and trust of the exact workspace. WatchDog does not accept those screens
+automatically. Version1 configuration pins remain byte-exact. New version2 pins
+exclude only the validated `trustedWorkspaces` UI list, while keeping permission,
+model, billing, hooks, MCP and unknown settings pinned. Existing bindings are not
+silently migrated or re-pinned. Disposable native tests removed only their own
+temporary trust entry after positive process exit, restoring exact prior settings
+bytes and retaining approved consent/privacy choices.
+
+Do not run source handoff commands against a released worker which does not
+implement this protocol. Do not launch a second CLI against an automatically
+managed session. `register` is only a discovery index operation; use explicit
+`enroll` for existing vendor sessions. Scoped Windows Git, human and authorized-bot
+code actions are verified on one enrolled disposable project. General onboarding
+and release/upgrade acceptance remain outstanding. This is not a released coding tier.
+
+The worker can run detached. Windows Git checks suppress both direct console
+creation and inherited child-window display. Detachment does not establish
+reboot, logoff or pre-login persistence; status must verify the current worker.
+Restart preserves terminal receipts and does not replay uncertain or completed work.
+
+### Pinned native executable updates
+
+Managed CLI children set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in their own filtered
+environment, using the vendor's [documented updater switch](https://antigravity.google/docs/cli/troubleshooting#resolve-self-updater-locks-and-failures).
+This does not change the user's shell profile or normal CLI updater. A changed
+executable still refuses before an input claim; a saved acceptance receipt alone
+does not prove that the current executable still matches its pin.
+
+If the vendor updater retained the exact previously approved bytes, an operator
+may copy those bytes into an operator-owned private location, stop the managed
+worker normally, and explicitly run:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-relink-native --executable <identical-approved-copy> --registry <existing-registry>
+```
+
+This relocates the executable path only. It requires the identical approved hash
+and version, unchanged configuration and accepted coding scope, stopped worker,
+positive old-process absence, returned handoff and idle native conversation.
+It takes shared custody and worker locks, saves the old binding before the one
+version query, and updates the registry with the prior binding hash. UUID,
+generation, native history, grants, queues and old uncertainty are preserved.
+A successful identical repeat makes no additional CLI call. An incomplete claim
+or missing completion receipt refuses and remains available for inspection.
+Different executable bytes require independent acceptance, not this command.
+
+The vendor documents [full-ID resume](https://antigravity.google/docs/cli/commands/resume/),
+[headless soft-denial behavior](https://antigravity.google/docs/cli/headless/),
+[permission precedence](https://antigravity.google/docs/permissions/) and
+[terminal sandbox boundaries](https://antigravity.google/docs/sandbox).
+Its documented `--sandbox` option can have no effect when the host sandbox is
+unavailable. Actual coding-tier acceptance must verify containment and denied
+operations, rather than relying on flags or a zero exit code.

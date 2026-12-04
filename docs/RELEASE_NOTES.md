@@ -1,32 +1,42 @@
-# Codex WatchDog 3.1.0
+# Codex WatchDog 3.2.0
 
-Add an opt-in relay for a **separately owned official Antigravity CLI
-conversation**. Authorized Slack replies and newly observed Git tips enter a
-durable bounded FIFO. One native turn runs at a time; unclaimed Git updates
-coalesce to the latest tip, and each completed result is sent once to Slack.
+Enroll an **existing official Antigravity CLI conversation** by its full vendor
+UUID, workspace and OS owner. Bounded discovery and status commands show the
+exact target. Shared custody, managed terminal attach and explicit return keep
+the original conversation and history while preventing competing native writers.
 
-The first permission tier is inline text only: no model file reads, edits,
-shell commands, MCP or paid-credit overages. Exact conversation, worker lifetime,
-OS owner, process birth, generation, executable, model and permission evidence
-must match. Failed, uncertain and crash-left attempts remain terminal; independent
-later inputs can progress without resetting old claims. Existing human allowlists,
-session grants, one-shot tickets, last-four/72-hour limits and provider backoff
-remain in force. The worker uses a new explicitly isolated runtime and does not
-import Codex grants or create a replacement editor session.
+An advanced, opt-in **Windows project coding tier** adds scoped file reads,
+edits and one explicitly pinned test command. It requires a private per-workspace
+grant and matching native acceptance. Real Windows Git, human Slack and
+independently authorized bot requests have performed read/edit/test work in the
+same enrolled conversation and produced independently read-back once-only results.
+The default text-only tier remains available; no existing project or native
+worker is enrolled automatically.
 
-Native Slack/Git acceptance is verified on Windows. macOS/Linux include shared
-code and package fixtures; real vendor CLI integration remains unverified there.
-Detached current-user execution is supported without an open terminal; reboot,
-logoff and pre-login persistence are not promised. See the packaged
-[headless setup guide](antigravity-headless.md).
+Coding policy uses request-review/accept-edits with explicit file and command
+scope, sandbox verification and denial of inherited Shared allows. The guarded
+Windows test establishes AppContainer execution before importing editable code.
+Unknown tools, denied/error results, missing test proof and changed context remain
+uncertain. Existing FIFO, exact grants, one-shot tickets, last-four/72-hour limits,
+provider backoff and terminal no-replay claims are preserved.
 
-The original official Antigravity VS Code observer remains outbound-only.
-Original-extension replies, native approvals and parked/idle external wake are
-unavailable. Headless CLI completion is not an original-extension Stop event.
+Windows background Git launches suppress direct console creation and inherited
+child-window display, fixing repeated terminal popups from a detached worker.
+A release-fixture census also re-observes brief process-exit races while retaining
+refusal for any persistent, unclassifiable live process. No security setting is
+changed to obtain native closure evidence.
 
-Compatible Codex profiles, credentials, grants, consumed tickets and uncertain
-claims are preserved. All four native packages are rebuilt from the same source,
-with actual public 3.0.0 as the upgrade predecessor, privacy/license inventories
+**Limits:** project setup remains advanced and explicitly authorized. The vendor
+Windows sandbox can permit some reads outside the user profile; this is not
+universal project-only read isolation. Real macOS/Linux vendor coding remains
+unverified and gated. Detachment is not reboot/logoff/pre-login persistence.
+Original VS Code extension observation stays outbound-only; CLI completion is not
+original-editor attachment or Stop. Secondary headless-provider parity is not
+claimed. See the packaged [capability and setup guide](antigravity-parity.md).
+
+All four package variants are built from the same canonical source. Upgrade
+acceptance uses public **3.1.0**, preserving compatible profiles, secure credentials,
+grants, consumed tickets and uncertain claims. Package gates include source and
+archive privacy, dependency/license inventories, frozen execution without Python
 and the approved embedded Windows icon. macOS remains an Apple Silicon developer
-preview; Linux x64 retains its glibc2.28 baseline. No real-user hook or headless
-worker is automatically enrolled during upgrade.
+preview; Linux x64 retains its glibc2.28 baseline.
