@@ -43,8 +43,22 @@ def test_real_project_tree_is_reviewed_not_removed_and_allows_literal_native_git
     native=workspace.WorkspaceNative(Path(developer['test_runner']['python']), 'unused','unused',root,developer)
     assert native.terminate_owned_child is False
     assert native.extra_cli_args()==['--sandbox']
+    assert native.timeout==300
     assert native.environment()['GIT_TERMINAL_PROMPT']=='0'
     assert native.environment()['GCM_INTERACTIVE']=='Never'
+
+
+@pytest.mark.parametrize('deadline',[0,301,True,'300'])
+def test_native_developer_deadline_remains_explicit_and_bounded(developer,deadline):
+    developer['native_timeout_seconds']=deadline
+    with pytest.raises(AgentUnavailable,match='native_deadline_invalid'):
+        workspace.validate_grant(developer,Path(developer['workspace']['path']))
+
+
+def test_caller_cannot_extend_the_native_grant_deadline(developer):
+    root=Path(developer['workspace']['path']);developer['native_timeout_seconds']=30
+    native=workspace.WorkspaceNative(Path(developer['test_runner']['python']),'unused','unused',root,developer,timeout=300)
+    assert native.timeout==30
 
 
 @pytest.mark.parametrize('fault',['context','git_config','git_hook','git_executable','origin','branch','unreviewed_write','bad_message','outside_file'])
@@ -63,9 +77,40 @@ def test_changed_scope_settings_and_shell_literals_fail_closed(developer,fault):
 
 
 @pytest.mark.parametrize('path',['../outside','a/../b','-option','a;other','nested/.git/config','nested/AGENTS.md',
-    '.claude/settings.json','.gitattributes','nested/.env.local','.codex-watchdog/state.json'])
+    '.claude/settings.json','.gitattributes','nested/.env.local','.codex-watchdog/state.json',
+    '.git./config','GEMINI.md.','nested/.gitattributes','nested/.mcp.json','.vscode/tasks.json','nul.txt','aux'])
 def test_no_shell_paths_or_nested_context_writes(path):
     with pytest.raises(AgentUnavailable):project.relative_file(path)
+
+
+@pytest.mark.parametrize('path',['.git./config','.codex-watchdog./state.json','.git-credentials.'])
+def test_reads_do_not_accept_Win32_protected_path_aliases(path):
+    assert project.protected_relative(Path(path),writing=False)
+
+
+@pytest.mark.parametrize('fault',['timeout','decode','root_mismatch'])
+def test_pinned_Git_metadata_fails_closed_with_a_clear_refusal(developer,monkeypatch,fault):
+    root=Path(developer['workspace']['path'])
+    def inspect(args,**kwargs):
+        assert args[0]==developer['developer_git']['executable']
+        if fault=='timeout':raise subprocess.TimeoutExpired(args,5)
+        return subprocess.CompletedProcess(args,0,stdout=b'\xff' if fault=='decode' else str(root.parent).encode(),stderr=b'')
+    monkeypatch.setattr(project.subprocess,'run',inspect)
+    with pytest.raises(AgentUnavailable):project.validate(developer,root)
+
+
+def test_pinned_Git_checks_its_own_root_without_inherited_Git_overrides(developer,monkeypatch):
+    root=Path(developer['workspace']['path']);calls=[]
+    monkeypatch.setenv('GIT_DIR',str(root.parent/'foreign.git'))
+    monkeypatch.setenv('GIT_WORK_TREE',str(root.parent/'foreign'))
+    def inspect(args,**kwargs):
+        assert 'GIT_DIR' not in kwargs['env'] and 'GIT_WORK_TREE' not in kwargs['env']
+        calls.append(args[3:]);command=args[3:]
+        result=str(root) if command[0]=='rev-parse' else developer['developer_git']['origin'] if command[0]=='remote' else 'main'
+        return subprocess.CompletedProcess(args,0,stdout=result.encode(),stderr=b'')
+    monkeypatch.setattr(project.subprocess,'run',inspect)
+    project.validate(developer,root)
+    assert calls[0]==['rev-parse','--show-toplevel'] and len(calls)==3
 
 
 def test_context_enumeration_has_an_actual_entry_budget(tmp_path):
@@ -124,17 +169,51 @@ def test_v3_cannot_reuse_a_test_from_before_the_edit(capture):
     assert parse(capture)['outcome']=='uncertain'
 
 
-def test_v3_only_the_exact_pinned_git_command_and_success_are_accepted(capture):
+def v3_publishing_capture(capture):
     rows,options=v3_capture(capture)
     template=copy.deepcopy(next(row for row in rows if row.get('step_update',{}).get('tool_name')=='run_command' and row['step_update']['state']=='DONE'))
-    template['step_update']['step_index']=14
-    response=next(row for row in rows if row.get('step_update',{}).get('step_index')==13);response['step_update']['step_index']=15
-    info=template['step_update']['tool_info'];info['parameters']['CommandLine']=project.git_commands(options['grant'])['push']
-    info['output']='Created At: now\nCompleted At: later\nCommand exited with code 0.\n\nNo output from the command.'
-    rows.insert(-2,template)
+    response=next(row for row in rows if row.get('step_update',{}).get('step_index')==13);response['step_update']['step_index']=18
+    for index,operation in enumerate(('stage','staged_check','commit','push'),14):
+        item=copy.deepcopy(template);item['step_update']['step_index']=index
+        info=item['step_update']['tool_info'];info['parameters']['CommandLine']=project.git_commands(options['grant'])[operation]
+        info['output']='Created At: now\nCompleted At: later\nCommand exited with code 0.\n\nNo output from the command.'
+        rows.insert(-2,item)
+    info=item['step_update']['tool_info']
+    return rows,options,info
+
+
+def test_v3_only_the_exact_pinned_git_command_and_success_are_accepted(capture):
+    rows,options,info=v3_publishing_capture(capture)
     assert parse(capture)['outcome']=='completed'
     info['parameters']['CommandLine']+=' --force'
     assert parse(capture)['outcome']=='uncertain'
     info['parameters']['CommandLine']=project.git_commands(options['grant'])['push']
     info['output']=info['output'].replace('code 0','code 1')
+    assert parse(capture)['outcome']=='uncertain'
+
+
+@pytest.mark.parametrize('fault',['stage_before_test','missing_staged_check','push_before_commit'])
+def test_every_v3_publication_turn_obeys_the_test_and_staged_check_order(capture,fault):
+    rows,options,info=v3_publishing_capture(capture)
+    assert parse(capture)['outcome']=='completed'
+    if fault=='stage_before_test':
+        next(row['step_update'] for row in rows if row.get('step_update',{}).get('step_index')==14)['step_index']=8
+    elif fault=='missing_staged_check':rows[:]=[row for row in rows if row.get('step_update',{}).get('step_index')!=15]
+    else:
+        commit=next(row['step_update'] for row in rows if row.get('step_update',{}).get('step_index')==16)
+        push=next(row['step_update'] for row in rows if row.get('step_update',{}).get('step_index')==17)
+        commit['step_index'],push['step_index']=17,16
+    assert parse(capture)['outcome']=='uncertain'
+
+
+def test_v3_malformed_grant_is_an_uncertain_receipt_not_an_exception(capture):
+    rows,options=v3_capture(capture);options['grant']['developer_git']['commit_message']='$(invalid)'
+    assert parse(capture)['outcome']=='uncertain'
+
+
+@pytest.mark.parametrize('value',[None,'','.'])
+def test_expected_cwd_must_be_an_explicit_absolute_native_field(capture,monkeypatch,value):
+    rows,options=capture;monkeypatch.chdir(options['cwd'])
+    if value is None:rows[0]['init'].pop('cwd')
+    else:rows[0]['init']['cwd']=value
     assert parse(capture)['outcome']=='uncertain'

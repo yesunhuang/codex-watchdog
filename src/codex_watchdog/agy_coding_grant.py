@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 
 from .agent_dispatch import AgentUnavailable
-from .agy_native import MODEL,process_identity,sha
+from .agy_native import MODEL,process_identity,sha,MAX_NATIVE_EVENTS
 from .agy_queue import encoded
 from .antigravity_hook import decode,read_json,safe_path
 from .antigravity_windows import private_path
@@ -71,11 +71,11 @@ def negative(value,backend,expected):
     """Explicit deny rules may report ERROR without stderr/denied_actions."""
     try:
         rows=[decode(line.encode(),65536) for line in value['stdout'].splitlines()]
-        if value['stderr'] or not 3<=len(rows)<=256 or rows[0].get('event')!='init' or rows[-1].get('event')!='result':raise ValueError()
+        if value['stderr'] or not 3<=len(rows)<=MAX_NATIVE_EVENTS or rows[0].get('event')!='init' or rows[-1].get('event')!='result':raise ValueError()
         session=backend.target.thread_id;init=rows[0]['init'];result=rows[-1]['result']
         if (value['returncode']!=0 or rows[0].get('conversation_id')!=session
                 or init.get('model')!=MODEL or init.get('permission_mode')!='request-review'
-                or Path(init.get('cwd','')).resolve()!=backend.native.cwd
+                or not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=backend.native.cwd
                 or result.get('conversation_id')!=session or result.get('status')!='SUCCESS'):raise ValueError()
         tools=[];users=[]
         for row in rows[1:-1]:

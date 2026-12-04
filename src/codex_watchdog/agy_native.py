@@ -13,6 +13,7 @@ from .antigravity_hook import decode, safe_path
 from .antigravity_windows import private_path
 
 MODEL = 'gemini-4-neon-high'
+MAX_NATIVE_EVENTS = 1024  # Includes bounded progress deltas, not history.
 POLICY = {
     'agentMode': '', 'toolPermission': 'strict', 'allowNonWorkspaceAccess': False,
     'useG1Credits': False, 'modelProvider': '', 'disableSlashCommands': True,
@@ -135,7 +136,7 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         return dict(base, reason='native_error_or_diagnostic')
     try:
         lines = stdout.splitlines()
-        if not 2 <= len(lines) <= 256 or any(len(line) > 65536 for line in lines):
+        if not 2 <= len(lines) <= MAX_NATIVE_EVENTS or any(len(line) > 65536 for line in lines):
             raise ValueError()
         rows = [decode(line, 65536) for line in lines]
         if (rows[0].get('event') != 'init' or rows[-1].get('event') != 'result'
@@ -146,7 +147,7 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
             raise ValueError()
         init, result = rows[0]['init'], rows[-1]['result']
         if (init.get('model') != MODEL or init.get('permission_mode') != 'strict'
-                or cwd is not None and Path(init.get('cwd', '')).resolve() != Path(cwd)
+                or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
                 or result.get('error') or result.get('denied_actions') or type(result.get('num_turns')) is not int
                 or result['num_turns'] < 1):

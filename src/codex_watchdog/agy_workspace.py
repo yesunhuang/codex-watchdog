@@ -104,14 +104,22 @@ def validate_grant(grant, workspace):
             or not 1<=len(grant['instruction_reference'])<=1024
             or grant.get('context_sha256')!=grant_context(grant,workspace)):
         raise AgentUnavailable('headless_workspace_explicit_grant_invalid')
+    if grant.get('policy_version')==3:
+        deadline=grant.get('native_timeout_seconds',300)
+        if type(deadline) is not int or not 1<=deadline<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
     if not (workspace/'.git').exists():
         raise AgentUnavailable('headless_workspace_git_root_required')
     # Bound repository-root read only; no fetch, credential helper or Git write.
-    result=subprocess.run(['git','-C',str(workspace),'rev-parse','--show-toplevel'],
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,
-        **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
-    if result.returncode or result.stderr or len(result.stdout)>8192 or Path(result.stdout.decode('utf8').strip()).resolve()!=workspace:
-        raise AgentUnavailable('headless_workspace_git_root_mismatch')
+    if grant.get('policy_version')==3:
+        from .agy_developer_policy import validate
+        validate(grant,workspace)
+    else:
+        result=subprocess.run(['git','-C',str(workspace),'rev-parse','--show-toplevel'],
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,
+            **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+        if result.returncode or result.stderr or len(result.stdout)>8192 or Path(result.stdout.decode('utf8').strip()).resolve()!=workspace:
+            raise AgentUnavailable('headless_workspace_git_root_mismatch')
     runner=grant.get('test_runner')
     if (not isinstance(runner,dict) or set(runner)!={'python','python_sha256','script','script_sha256','requires_appcontainer'}
             or runner['requires_appcontainer'] is not True):
@@ -122,9 +130,6 @@ def validate_grant(grant, workspace):
                 or not path.is_file() or executable_hash(path)!=runner[field+'_sha256']):
             raise AgentUnavailable('headless_workspace_test_runner_pin_changed')
     command(grant)
-    if grant.get('policy_version')==3:
-        from .agy_developer_policy import validate
-        validate(grant,workspace)
     return grant
 
 
@@ -184,7 +189,15 @@ def policy(grant):
 
 
 class WorkspaceNative(AgyNative):
-    def __init__(self,executable,executable_sha256,configuration_sha256,workspace,grant,*,timeout=120):
+    def __init__(self,executable,executable_sha256,configuration_sha256,workspace,grant,*,timeout=None):
+        limit=grant.get('native_timeout_seconds',300) if grant.get('policy_version')==3 else 300
+        if type(limit) is not int or not 1<=limit<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
+        if timeout is None:
+            timeout=limit if grant.get('policy_version')==3 else 120
+        if type(timeout) is not int or not 1<=timeout<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
+        timeout=min(timeout,limit)
         super().__init__(executable,executable_sha256,configuration_sha256,workspace,
                          timeout=timeout,configuration_version=2)
         self.grant=grant

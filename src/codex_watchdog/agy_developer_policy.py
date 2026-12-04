@@ -17,6 +17,14 @@ CONTEXT = ('AGENTS.md','GEMINI.md','CLAUDE.md','.agents','.gemini','.claude',
 EXECUTABLE_CONTEXT = frozenset(('.mcp.json','.agents/hooks.json','.agents/settings.json',
     '.agents/mcp.json','.gemini/settings.json','.gemini/config.json','.gemini/hooks.json',
     '.gemini/mcp_config.json','.claude/settings.json','.claude/settings.local.json','.claude/mcp.json'))
+PROTECTED_PARTS = frozenset(('.git','.codex-watchdog','.netrc','.git-credentials','.agents','.gemini',
+    '.claude','agents.md','gemini.md','claude.md','.gitattributes','.gitmodules','.mcp.json','.vscode'))
+
+
+def unambiguous_parts(parts):
+    """Reject Win32 aliases/devices even when a path does not exist yet."""
+    reserved={'con','prn','aux','nul',*('com'+str(n) for n in range(1,10)),*('lpt'+str(n) for n in range(1,10))}
+    return all(part and not part.endswith(('.',' ')) and part.split('.')[0].casefold() not in reserved for part in parts)
 
 
 def digest(path,limit=262144):
@@ -64,11 +72,12 @@ def relative_file(value):
     if (not isinstance(value,str) or not 1<=len(value)<=256
             or re.fullmatch(r'[A-Za-z0-9_./-]+',value) is None
             or any(part in ('','..','.') for part in value.split('/'))
+            or not unambiguous_parts(value.split('/'))
             or value.startswith(('/','-'))):
         raise AgentUnavailable('headless_project_file_scope_invalid')
     parts=value.casefold().split('/')
     protected={item.casefold() for item in CONTEXT}
-    if (any(part in ('.git','.codex-watchdog','.netrc','.git-credentials','.agents','.gemini','.claude','agents.md','gemini.md','claude.md')
+    if (any(part in PROTECTED_PARTS
             or part.startswith('.env') for part in parts)
             or value.casefold() in protected):
         raise AgentUnavailable('headless_project_protected_file')
@@ -132,6 +141,7 @@ def git_commands(grant):
 
 def validate(grant,workspace):
     from .antigravity_windows import trusted_tool_path,private_path
+    from .agy_native import child_environment
     for relative in write_paths(grant):
         path=safe_path(workspace/relative)
         if path.exists() and (not path.is_file() or path.stat().st_nlink!=1 or not private_path(path)):
@@ -142,16 +152,24 @@ def validate(grant,workspace):
             or git_snapshot(workspace)!=git['metadata_sha256']):
         raise AgentUnavailable('headless_project_git_pin_changed')
     import os
-    for args,expected in ((['remote','get-url','origin'],git['origin']),(['symbolic-ref','--short','HEAD'],'main')):
-        result=subprocess.run([str(executable),'-C',str(workspace),*args],stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,
-            **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
-        if result.returncode or result.stderr or len(result.stdout)>8192 or result.stdout.decode('utf8').strip()!=expected:
-            raise AgentUnavailable('headless_project_git_root_or_origin_changed')
+    environment=child_environment();environment.update(GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
+    for args,expected in ((['rev-parse','--show-toplevel'],str(workspace)),
+                         (['remote','get-url','origin'],git['origin']),(['symbolic-ref','--short','HEAD'],'main')):
+        try:
+            result=subprocess.run([str(executable),'-C',str(workspace),*args],stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,env=environment,
+                **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+            text=result.stdout.decode('utf8').strip()
+            matches=bool(text) and Path(text).is_absolute() and safe_path(text)==workspace if args[0]=='rev-parse' else text==expected
+            if result.returncode or result.stderr or len(result.stdout)>8192 or not matches:
+                raise AgentUnavailable('headless_project_git_root_or_origin_changed')
+        except (subprocess.TimeoutExpired,ValueError,OSError):
+            raise AgentUnavailable('headless_project_git_inspection_unavailable') from None
 
 
 def protected_relative(relative,*,writing):
     value=relative.as_posix().casefold();first=relative.parts[0].casefold()
+    if not unambiguous_parts(relative.parts):return True
     if any(part.casefold() in ('.git','.codex-watchdog') or part.casefold().startswith('.env')
            or part.casefold() in ('.netrc','.git-credentials') for part in relative.parts):return True
     if not writing:return False

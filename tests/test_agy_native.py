@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from codex_watchdog.agy_native import parse_capture, MODEL
+from codex_watchdog.agy_native import parse_capture, MODEL, MAX_NATIVE_EVENTS
 
 
 def stream(session):
@@ -28,6 +28,21 @@ def test_exact_native_result_carries_session_and_model():
     assert result['conversation_id'] == session
     assert result['model'] == MODEL
     assert result['original_gui_attach'] is False
+
+
+@pytest.mark.parametrize('value',[None,'','.'])
+def test_inline_native_identity_cannot_infer_missing_cwd_from_daemon(tmp_path,monkeypatch,value):
+    monkeypatch.chdir(tmp_path);rows=stream(str(uuid.uuid4()))
+    if value is not None:rows[0]['init']['cwd']=value
+    assert parse(rows,cwd=tmp_path)['outcome']=='uncertain'
+
+
+def test_normal_chunked_progress_has_a_larger_still_finite_frame_budget():
+    rows=stream(str(uuid.uuid4()));active=copy.deepcopy(rows[2]);active['step_update']['state']='ACTIVE'
+    rows[2:2]=[active]*300
+    assert parse(rows)['outcome']=='completed'
+    rows[2:2]=[active]*MAX_NATIVE_EVENTS
+    assert parse(rows)['outcome']=='uncertain'
 
 
 @pytest.mark.parametrize('fault', ['missing_model','wrong_model','wrong_permission','wrong_session',

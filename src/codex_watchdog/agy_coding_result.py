@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import re
 
-from .agy_native import MODEL,sha
+from .agy_native import MODEL,sha,MAX_NATIVE_EVENTS
+from .agent_dispatch import AgentUnavailable
 from .antigravity_hook import decode,safe_path
 
 
@@ -39,14 +40,15 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
             git_commands=project_commands(grant)
             readonly_commands={git_commands[key] for key in ('status','diff_check','staged_check','diff_stat','last_commit')}
         lines=stdout.splitlines()
-        if not 3<=len(lines)<=256:raise ValueError('event_budget')
+        if not 3<=len(lines)<=MAX_NATIVE_EVENTS:raise ValueError('event_budget')
         rows=[decode(line,65536) for line in lines]
         if (rows[0].get('event')!='init' or rows[-1].get('event')!='result'
                 or any(row.get('event')!='step_update' for row in rows[1:-1])):
             raise ValueError('event_shape')
         init=rows[0]['init'];result=rows[-1]['result'];workspace=safe_path(cwd)
         if (rows[0].get('conversation_id')!=expected_session or init.get('model')!=MODEL
-                or init.get('permission_mode')!='request-review' or Path(init.get('cwd','')).resolve()!=workspace
+                or init.get('permission_mode')!='request-review'
+                or not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=workspace
                 or result.get('conversation_id')!=expected_session or result.get('status')!='SUCCESS'
                 or result.get('error') or result.get('denied_actions')
                 or type(result.get('num_turns')) is not int or result['num_turns']<1
@@ -93,6 +95,8 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
                     path=safe_path(parameters['Path'])
                     if path==workspace or workspace not in path.parents:raise ValueError('outside_file_scope')
                     relative=path.relative_to(workspace)
+                    from .agy_developer_policy import unambiguous_parts
+                    if not unambiguous_parts(relative.parts):raise ValueError('ambiguous_file_path')
                     writing=name in ('write_file','edit_file')
                     if version==3:
                         from .agy_developer_policy import protected_relative
@@ -125,11 +129,22 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
             raise ValueError('current_turn_or_test_unverified')
         if version==3 and changes and (not proof_indices or max(changes)>=proof_indices[0]):
             raise ValueError('test_precedes_changed_content')
+        if version==3:
+            publication=[entry for entry in git_steps if entry['operation'] in ('stage','commit','push')]
+            if publication and (not proof_indices or proof_indices[0]>=min(entry['step_index'] for entry in publication)):
+                raise ValueError('publication_precedes_test')
+            for entry in git_steps:
+                if entry['operation']=='commit':
+                    checks=[item['step_index'] for item in git_steps if item['operation']=='staged_check' and item['step_index']<entry['step_index']]
+                    stages=[item['step_index'] for item in git_steps if item['operation']=='stage' and item['step_index']<entry['step_index']]
+                    if not stages or not checks or max(stages)>=max(checks):raise ValueError('commit_before_staged_check')
+                elif entry['operation']=='push' and not any(item['operation']=='commit' and item['step_index']<entry['step_index'] for item in git_steps):
+                    raise ValueError('push_before_current_commit')
         return dict(base,outcome='completed',conversation_id=expected_session,model=MODEL,permission_mode='request-review',
             response=result['response'],response_sha256=sha(result['response'].encode()),native_num_turns=result['num_turns'],
             native_user_step_index=inputs[0],native_response_step_index=max(responses),
             coding_tools=tools,sandbox_test=proofs[0] if proofs else None,
             developer_git_tools=git_steps,sandbox_test_step=proof_indices[0] if proof_indices else None,
             usage=result.get('usage',{}),original_gui_attach=False)
-    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OSError):
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OSError,AgentUnavailable):
         return dict(base,reason='native_coding_stream_unverified')
