@@ -3,17 +3,14 @@ from .agent_dispatch import AgentUnavailable
 from .storage import FileLock
 
 
-def bind(backend,channel,instruction_reference,request_id,*,api=None):
-    from .agy_workspace import require_native_acceptance
+def provider_context(runtime,channel,*,api=None):
     from .messaging_setup import prepare_launch
     from .notifications import NotificationConfig,_default_slack_api_post
     from .slack_mapping import valid_slack_channel_id
     from .slack_poll import SlackPollingThreadStore
     from .session_routes import SessionRoutes
     if not valid_slack_channel_id(channel):raise AgentUnavailable('headless_slack_channel_invalid')
-    backend._check_paths();backend.native.preflight()
-    if backend.binding.get('tool_tier') is not None:require_native_acceptance(backend)
-    config=NotificationConfig.from_environment(prepare_launch(backend.runtime,allow_auto=False,output=lambda text:None))
+    config=NotificationConfig.from_environment(prepare_launch(runtime,allow_auto=False,output=lambda text:None))
     if (not config.slack_relay_configured or config.slack_reply_mode!='poll'
             or 'slack' not in config.interactive_providers):
         raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
@@ -30,12 +27,25 @@ def bind(backend,channel,instruction_reference,request_id,*,api=None):
             or destination.get('id')!=channel or destination.get('is_archived') is not False
             or destination.get('is_member') is not True):
         raise AgentUnavailable('headless_slack_existing_membership_unverified')
+    return dict(team_id=auth['team_id'],bot_user_id=auth['user_id'],scope=config.slack_channel_id,
+        channel=channel,human_ids=list(config.slack_allowed_user_ids))
+
+
+def bind(backend,channel,instruction_reference,request_id,*,api=None,expected_provider=None):
+    from .agy_workspace import require_native_acceptance
+    from .slack_poll import SlackPollingThreadStore
+    from .session_routes import SessionRoutes
+    backend._check_paths();backend.native.preflight()
+    if backend.binding.get('tool_tier') is not None:require_native_acceptance(backend)
+    context=provider_context(backend.runtime,channel,api=api)
+    if expected_provider is not None and context!=expected_provider:
+        raise AgentUnavailable('headless_slack_workspace_authorized_provider_changed')
     with FileLock(backend.directory/'worker.lock'),FileLock(backend.directory/'admission.lock'):
         backend._check_paths()
         # Initial routing cannot replace any live/stopped worker's operational
         # route. Later changes use the existing authorized human bind command.
         if (backend.directory/'owner.json').exists():
             raise AgentUnavailable('headless_slack_initial_route_requires_never_started_owner')
-        return SessionRoutes(SlackPollingThreadStore(backend.runtime),scope=config.slack_channel_id).bind_local_owner(
+        return SessionRoutes(SlackPollingThreadStore(backend.runtime),scope=context['scope']).bind_local_owner(
             backend.target,channel,request_id=request_id,instruction_reference=instruction_reference,
-            team_id=auth['team_id'],bot_user_id=auth['user_id'])
+            team_id=context['team_id'],bot_user_id=context['bot_user_id'])

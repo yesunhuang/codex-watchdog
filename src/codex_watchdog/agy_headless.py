@@ -153,6 +153,7 @@ class HeadlessBackend:
             self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
                                     self.binding['configuration_sha256'], self.binding['inline_cwd'],
                                     configuration_version=configuration_version)
+        if self.binding.get('workspace_auto_acceptance') is not None:self.native.terminate_owned_child=False
         if self.binding.get('policy_sha256')!=sha(encoded(self.native.session_policy()).encode()):
             raise AgentUnavailable('headless_binding_policy_changed')
         self.queue = HeadlessQueue(self.directory / 'queue.sqlite3', self.target)
@@ -271,7 +272,8 @@ class HeadlessBackend:
 
     @contextmanager
     def admission_guard(self, target):
-        with FileLock(self.directory / 'admission.lock'):
+        from .agy_workspace_authority import guard
+        with guard(self),FileLock(self.directory / 'admission.lock'):
             try:
                 owner = self.available(target)
             except Exception as error:
@@ -293,6 +295,9 @@ class HeadlessBackend:
     @contextmanager
     def own_worker(self):
         self._check_paths()
+        if self.binding.get('workspace_auto_acceptance') is not None:
+            from .agy_workspace_authority import require
+            require(self)
         from .agy_catalog import reserve_session
         custody=reserve_session(self.binding)
         with FileLock(custody) as shared,FileLock(self.directory / 'worker.lock') as lifetime:
@@ -304,7 +309,8 @@ class HeadlessBackend:
                 self.worker = owner
                 self._worker_lock = lifetime
                 self._custody_lock = shared
-                if self.binding.get('enrollment_native_process') is not None and not (self.directory/'handoff.json').exists():
+                if (self.binding.get('enrollment_native_process') is not None
+                        and self.binding.get('workspace_auto_acceptance') is None and not (self.directory/'handoff.json').exists()):
                     InstructionStore._atomic_json(self.directory/'handoff.json',dict(schema_version=1,
                         target=self.target.to_dict(),owner=self.binding['owner'],
                         request_id=self.binding['enrollment_request_id'],worker_epoch=owner['worker_epoch'],
@@ -342,7 +348,11 @@ class HeadlessBackend:
             return dict(status='native_conversation_still_open')
         self.native.preflight()
         self.native.check_session(self.target.thread_id)
-        with FileLock(self.directory / 'admission.lock'):
+        from .agy_workspace_authority import guard
+        with guard(self),FileLock(self.directory / 'admission.lock'):
+            if self.binding.get('workspace_auto_acceptance') is not None:
+                from .agy_workspace_authority import require
+                require(self)
             if paused(self):
                 return dict(status='handoff_paused')
             work = self.queue.take()
@@ -365,6 +375,12 @@ class HeadlessBackend:
                     'Do not retry a denied command outside the sandbox. Report denials as '
                     'incomplete. The only permitted test command is exactly:\n'
                     +command(self.binding['workspace_grant'])+'\n\n')
+                if self.binding['workspace_grant'].get('policy_version')==3:
+                    prefix=('WatchDog input for this approved project. Use only the reviewed assignment file paths, '
+                        'pinned guarded test runner and literal native Git command grants. Preserve the project workflow, '
+                        'concurrent work and exact branch/origin; do not expand permissions, run unapproved commands, '
+                        'change credentials/settings or retry a denied/uncertain action. Run the guarded test after edits '
+                        'before staging/committing/pushing. Report any unavailable scope honestly.\n\n')
             native_prompt = prefix + work['prompt']
             stdin_sha256 = sha(user_message(native_prompt))
             attempts = self.directory / 'native-attempts'
@@ -381,6 +397,9 @@ class HeadlessBackend:
                      worker_epoch=self.worker['worker_epoch'], claimed_at=time.time()))
             def before_feed(child):
                 self._check_paths()
+                if self.binding.get('workspace_auto_acceptance') is not None:
+                    from .agy_workspace_authority import require
+                    require(self)
                 if read_json(self.directory / 'owner.json', 8192) != self.worker:
                     raise AgentUnavailable('headless_owner_changed_before_native_input')
                 if self.child_projection_writable:

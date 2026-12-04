@@ -19,6 +19,9 @@ CONTEXT_FILES = ('AGENTS.md','GEMINI.md','.agents','.gemini','.vscode/settings.j
 
 
 def require_native_acceptance(backend=None):
+    if backend is not None and backend.binding.get('workspace_auto_acceptance') is not None:
+        from .agy_workspace_authority import require
+        return require(backend)
     if backend is None or not backend.binding.get('coding_acceptance_sha256'):
         raise AgentUnavailable('headless_workspace_native_acceptance_incomplete')
     from .agy_coding_grant import accepted
