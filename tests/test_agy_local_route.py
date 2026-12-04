@@ -88,6 +88,19 @@ def test_supported_local_command_only_reads_provider_metadata(backend,provider):
     assert not (backend.directory/'owner.json').exists()
 
 
+def test_default_provider_checks_use_existing_read_only_conversations_get(backend,provider,monkeypatch):
+    from codex_watchdog import notifications,slack_route_commands
+    def post(token,method,payload,timeout):
+        assert method=='auth.test'
+        return provider(token,method,payload,timeout)
+    def get(token,method,payload):
+        assert method=='conversations.info'
+        return provider(token,method,payload,10)
+    monkeypatch.setattr(notifications,'_default_slack_api_post',post)
+    monkeypatch.setattr(slack_route_commands,'slack_conversations_get',get)
+    assert module.bind(backend,DEST,'owner',str(uuid.uuid4()))['status']=='bound'
+
+
 def test_unaccepted_coding_tier_cannot_bootstrap_a_route(backend,provider,monkeypatch):
     from codex_watchdog import agy_workspace
     from codex_watchdog.storage import InstructionStore

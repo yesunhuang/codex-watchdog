@@ -17,7 +17,11 @@ def bind(backend,channel,instruction_reference,request_id,*,api=None):
     if (not config.slack_relay_configured or config.slack_reply_mode!='poll'
             or 'slack' not in config.interactive_providers):
         raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
-    client=api or _default_slack_api_post
+    from .slack_route_commands import slack_conversations_get
+    def existing_api(token,method,payload,timeout):
+        return (slack_conversations_get(token,method,payload) if method=='conversations.info'
+                else _default_slack_api_post(token,method,payload,timeout))
+    client=api or existing_api
     auth=client(config.slack_bot_token,'auth.test',{},config.timeout_seconds)
     info=client(config.slack_bot_token,'conversations.info',dict(channel=channel),config.timeout_seconds)
     destination=info.get('channel',{})
