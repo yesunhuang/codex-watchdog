@@ -466,6 +466,18 @@ class HeadlessBackend:
                     'If the task requires unavailable upstream content, report that limit.\n'
                     +encoded(dict(branch=observation.branch,upstream=observation.upstream,
                         head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
+                if self.binding['workspace_grant'].get('policy_version')==3:
+                    prompt=('A NEW independent upstream Git tip was observed in this exact approved project. '
+                        'Inspect the approved project workflow and use only your explicit project file/test/Git grants. '
+                        'Synchronize non-destructively with fetch and fast-forward if safe; never force, reset, '
+                        'overwrite concurrent work or replay a previously claimed/uncertain action. Read the newest '
+                        'relevant progress report comment, perform only an actionable authorized task, test any '
+                        'changes with your approved guarded runner, and check staged scope before a scoped commit '
+                        'and non-force push. If scope, grant or concurrent state is unclear, preserve it and report '
+                        'the exact blocker. No task means no invented code work. These Git operations belong to '
+                        'the native developer, never the WatchDog daemon.\n'
+                        +encoded(dict(branch=observation.branch,upstream=observation.upstream,
+                            head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
             status = self.queue.enqueue(self.queue.git_input_id(oid), prompt, 'git', oid=oid)
             InstructionStore._atomic_json(path, current)
             return dict(status=status, upstream_oid=oid, target=self.target.to_dict())

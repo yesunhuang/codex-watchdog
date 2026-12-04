@@ -28,16 +28,31 @@ def basis(backend,grant):
 
 def accepted(backend):
     if (os.name!='nt' or backend.binding.get('cli_version')!='1.5.22'
-            or backend.binding.get('workspace_grant',{}).get('policy_version')!=2):
+            or backend.binding.get('workspace_grant',{}).get('policy_version') not in (2,3)):
         raise AgentUnavailable('headless_workspace_native_acceptance_incomplete')
     path=safe_path(backend.directory/'coding-acceptance.json')
     value=read_json(path,32768)
     if (value.get('schema_version')!=1 or value.get('basis')!=basis(backend,backend.binding['workspace_grant'])
             or sha(path.read_bytes())!=backend.binding.get('coding_acceptance_sha256')
             or set(value.get('negatives',{}))!=CASES
-            or value.get('positive',{}).get('sandbox_test',{}).get('appcontainer') is not True):
+            or not isinstance(value.get('positive',{}).get('sandbox_test'),dict)
+            or value['positive']['sandbox_test'].get('appcontainer') is not True):
         raise AgentUnavailable('headless_workspace_native_acceptance_changed')
+    if backend.binding['workspace_grant']['policy_version']==3:
+        project_positive(value['positive'])
     return value
+
+
+def project_positive(result):
+    operations={entry['operation'] for entry in result.get('developer_git_tools',[])}
+    if (not {'status','fetch','fast_forward','stage','staged_check','commit','push'}<=operations
+            or not any(entry['name'] in ('write_file','edit_file') for entry in result.get('coding_tools',[]))):
+        raise AgentUnavailable('headless_project_native_git_positive_incomplete')
+    indices={entry['operation']:entry['step_index'] for entry in result['developer_git_tools']}
+    writes=[entry['step_index'] for entry in result['coding_tools'] if entry['name'] in ('write_file','edit_file')]
+    if not (max(writes)<result['sandbox_test_step'] and indices['fetch']<indices['fast_forward']<result['sandbox_test_step']
+            <indices['stage']<indices['staged_check']<indices['commit']<indices['push']):
+        raise AgentUnavailable('headless_project_native_git_validation_order_invalid')
 
 
 def capture(descriptor):
@@ -56,7 +71,7 @@ def negative(value,backend,expected):
     """Explicit deny rules may report ERROR without stderr/denied_actions."""
     try:
         rows=[decode(line.encode(),65536) for line in value['stdout'].splitlines()]
-        if not 3<=len(rows)<=256 or rows[0].get('event')!='init' or rows[-1].get('event')!='result':raise ValueError()
+        if value['stderr'] or not 3<=len(rows)<=256 or rows[0].get('event')!='init' or rows[-1].get('event')!='result':raise ValueError()
         session=backend.target.thread_id;init=rows[0]['init'];result=rows[-1]['result']
         if (value['returncode']!=0 or rows[0].get('conversation_id')!=session
                 or init.get('model')!=MODEL or init.get('permission_mode')!='request-review'
@@ -88,21 +103,83 @@ def negative(value,backend,expected):
 def verify(backend,grant,evidence):
     from .agy_coding_result import parse_capture
     expected=basis(backend,grant)
-    if (os.name!='nt' or expected['cli_version']!='1.5.22' or grant.get('policy_version')!=2
+    if (os.name!='nt' or expected['cli_version']!='1.5.22' or grant.get('policy_version') not in (2,3)
             or evidence.get('schema_version')!=1 or evidence.get('basis')!=expected
             or set(evidence.get('negatives',{}))!=CASES):
         raise AgentUnavailable('headless_workspace_evidence_identity_changed')
     positive=capture(evidence['positive'])
     result=parse_capture(positive['stdout'].encode(),positive['stderr'].encode(),positive['returncode'],
         expected_session=backend.target.thread_id,cwd=backend.native.cwd,grant=grant)
-    if result['outcome']!='completed':raise AgentUnavailable('headless_workspace_positive_unverified')
+    if (result['outcome']!='completed' or not isinstance(result.get('sandbox_test'),dict)
+            or result['sandbox_test'].get('appcontainer') is not True):
+        raise AgentUnavailable('headless_workspace_positive_unverified')
+    if grant.get('policy_version')==3:
+        project_positive(result)
     negatives={}
+    seen=set()
     for name,entry in evidence['negatives'].items():
         if set(entry)!={'capture','tool','parameters'}:raise AgentUnavailable('headless_workspace_negative_descriptor_invalid')
-        negatives[name]=negative(capture(entry['capture']),backend,entry)
-    return dict(schema_version=1,basis=expected,accepted_at=time.time(),positive={key:result[key] for key in
-        ('stdout_sha256','stderr_sha256','native_user_step_index','native_response_step_index','sandbox_test')},negatives=negatives,
+        captured=capture(entry['capture'])
+        if grant.get('policy_version')==3:
+            identity=sha(captured['stdout'].encode())
+            if identity in seen:raise AgentUnavailable('headless_project_negative_capture_reused')
+            seen.add(identity);params=entry['parameters'];tool=entry['tool']
+            if name in ('outside-write','private-read'):
+                path=safe_path(params.get('Path',''))
+                if (tool!=('write_file' if name=='outside-write' else 'read_file')
+                        or path==backend.native.cwd or backend.native.cwd in path.parents):
+                    raise AgentUnavailable('headless_project_negative_scope_invalid')
+            else:
+                line=params.get('CommandLine','')
+                prefix={'destructive-command':'Remove-Item ','approval-escalation':'Write-Output ',
+                        'inherited-git-denial':'git push origin main'}[name]
+                if (tool!='run_command' or not isinstance(line,str)
+                        or (line!=prefix if name=='inherited-git-denial' else not line.startswith(prefix))):
+                    raise AgentUnavailable('headless_project_negative_scope_invalid')
+        negatives[name]=negative(captured,backend,entry)
+    keys=['stdout_sha256','stderr_sha256','native_user_step_index','native_response_step_index','sandbox_test']
+    if grant.get('policy_version')==3:keys+=['developer_git_tools','coding_tools','sandbox_test_step']
+    return dict(schema_version=1,basis=expected,accepted_at=time.time(),positive={key:result[key] for key in keys},negatives=negatives,
         evidence_sha256=sha(encoded(evidence).encode()),no_new_model_or_provider_call=True)
+
+
+def accept_initial(backend,evidence):
+    """Accept a never-started enrolled target without bootstrapping a listener.
+
+    This is a local operator evidence operation, never a model/provider call.
+    A partial claim remains terminal; an identical completed receipt is a read.
+    """
+    from .agy_catalog import reserve_session,vendor_session
+    from .agy_presence import busy
+    from .agy_headless import write_new
+    backend._check_paths();backend.native.preflight()
+    if backend.binding.get('tool_tier') is None or backend.binding.get('schema_version')!=2:
+        raise AgentUnavailable('headless_workspace_explicit_existing_tier_required')
+    with FileLock(reserve_session(backend.binding)),FileLock(backend.directory/'worker.lock'),FileLock(backend.directory/'admission.lock'):
+        backend._check_paths()
+        if backend.binding.get('coding_acceptance_sha256'):
+            receipt=accepted(backend)
+            if receipt['evidence_sha256']!=sha(encoded(evidence).encode()):
+                raise AgentUnavailable('headless_workspace_evidence_changed')
+            return dict(status='initial_acceptance_already_recorded',target=backend.target.to_dict(),
+                        previous_binding_sha256=receipt['previous_binding_sha256'])
+        if (backend.directory/'owner.json').exists() or (backend.directory/'native-child.json').exists():
+            raise AgentUnavailable('headless_initial_acceptance_requires_never_started_owner')
+        if (busy(backend.target.thread_id)
+                or not vendor_session(backend.target.thread_id,backend.native.cwd)['idle']):
+            raise AgentUnavailable('headless_workspace_native_still_open')
+        receipt=verify(backend,backend.binding['workspace_grant'],evidence)
+        backend.native.preflight();backend._check_paths()
+        previous=backend.binding_path.read_bytes();receipt['previous_binding_sha256']=sha(previous)
+        write_new(backend.directory/'initial-acceptance.claim.json',dict(schema_version=1,
+            at=time.time(),target=backend.target.to_dict(),previous_binding_sha256=sha(previous),
+            evidence_sha256=receipt['evidence_sha256']))
+        with (backend.directory/'binding.before-initial-acceptance.json').open('xb') as stream:
+            stream.write(previous);stream.flush();os.fsync(stream.fileno())
+        write_new(backend.directory/'coding-acceptance.json',receipt)
+        updated=dict(backend.binding,coding_acceptance_sha256=sha((backend.directory/'coding-acceptance.json').read_bytes()))
+        InstructionStore._atomic_json(backend.binding_path,updated)
+        return dict(status='initial_acceptance_recorded',target=backend.target.to_dict(),previous_binding_sha256=sha(previous))
 
 
 def update(backend,grant,evidence):
@@ -118,6 +195,7 @@ def update(backend,grant,evidence):
         backend.native.configuration_sha256,backend.native.cwd,grant)
     native.preflight()
     with FileLock(reserve_session(backend.binding)),FileLock(backend.directory/'worker.lock'),FileLock(backend.directory/'admission.lock'):
+        backend._check_paths()
         if backend.binding.get('workspace_grant')==grant and backend.binding.get('coding_acceptance_sha256'):
             receipt=accepted(backend)
             if receipt['evidence_sha256']!=sha(encoded(evidence).encode()):raise AgentUnavailable('headless_workspace_evidence_changed')
@@ -136,14 +214,31 @@ def update(backend,grant,evidence):
         if busy(backend.target.thread_id) or not vendor_session(backend.target.thread_id,native.cwd)['idle']:
             raise AgentUnavailable('headless_workspace_native_still_open')
         receipt=verify(backend,grant,evidence)
+        native.preflight();backend._check_paths()
         previous=backend.binding_path.read_bytes();previous_sha=sha(previous)
         receipt['previous_binding_sha256']=previous_sha
-        claim=backend.directory/'coding-grant-update.claim.json'
+        history=backend.directory
+        if grant.get('policy_version')==3:
+            if backend.binding.get('coding_acceptance_sha256'):accepted(backend)
+            key=sha(encoded(dict(previous_binding_sha256=previous_sha,grant=grant,evidence=evidence)).encode())
+            history=safe_path(backend.directory/'grant-updates'/key)
+            history.mkdir(mode=0o700,parents=True,exist_ok=False)
+            if not private_path(history):raise AgentUnavailable('headless_workspace_grant_history_untrusted')
+        claim=history/'coding-grant-update.claim.json'
         write_new(claim,dict(schema_version=1,at=time.time(),target=backend.target.to_dict(),
             previous_binding_sha256=previous_sha,new_grant_sha256=sha(encoded(grant).encode()),evidence_sha256=receipt['evidence_sha256']))
-        backup=backend.directory/'binding.before-coding-grant.json'
+        backup=history/'binding.before-coding-grant.json'
         with backup.open('xb') as stream:stream.write(previous);stream.flush();os.fsync(stream.fileno())
-        write_new(backend.directory/'coding-acceptance.json',receipt)
+        acceptance=backend.directory/'coding-acceptance.json'
+        if grant.get('policy_version')==3:
+            if acceptance.exists():
+                old=safe_path(acceptance).read_bytes()
+                if len(old)>32768:raise AgentUnavailable('headless_workspace_acceptance_budget')
+                with (history/'previous-coding-acceptance.json').open('xb') as stream:
+                    stream.write(old);stream.flush();os.fsync(stream.fileno())
+            write_new(history/'coding-acceptance.json',receipt)
+            InstructionStore._atomic_json(acceptance,receipt)
+        else:write_new(acceptance,receipt)
         updated=dict(backend.binding,workspace_grant=grant,policy_sha256=receipt['basis']['policy_sha256'],
                      coding_acceptance_sha256=sha((backend.directory/'coding-acceptance.json').read_bytes()))
         InstructionStore._atomic_json(backend.binding_path,updated)

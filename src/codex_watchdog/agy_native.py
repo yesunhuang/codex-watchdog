@@ -197,6 +197,7 @@ class AgyNative:
         if not 1 <= timeout <= 300:
             raise ValueError('headless_deadline_invalid')
         self.timeout = timeout
+        self.terminate_owned_child = True
 
     def preflight(self):
         if (executable_hash(self.executable) != self.executable_sha256
@@ -219,6 +220,10 @@ class AgyNative:
 
     def extra_cli_args(self):
         return []
+
+
+    def environment(self):
+        return child_environment()
 
     def parse_result(self,stdout,stderr,returncode,session):
         return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd)
@@ -244,7 +249,7 @@ class AgyNative:
             if str(uuid.UUID(session)) != session:
                 raise ValueError('headless_conversation_uuid')
             argv += ['--conversation', session]
-        environment = child_environment()
+        environment = self.environment()
         options = dict(cwd=str(self.cwd), env=environment, shell=False, stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if os.name == 'nt':
@@ -262,7 +267,9 @@ class AgyNative:
                         break
                     if len(buffers[name]) + len(data) > limit:
                         failed.set()
-                        break
+                        if self.terminate_owned_child:
+                            break
+                        continue  # Drain/discard; never deadlock a graceful-only child.
                     buffers[name].extend(data)
             except OSError:
                 failed.set()
@@ -289,9 +296,13 @@ class AgyNative:
             feeder.start()
             while child.poll() is None:
                 if failed.wait(0.02) or time.monotonic() - started >= self.timeout + 5:
-                    child.kill()  # Only this owned child handle.
                     failed.set()
-                    break
+                    if self.terminate_owned_child:
+                        child.kill()  # Only this owned child handle.
+                        break
+                    # This explicitly selected policy never signals the native
+                    # writer. Its live fence remains held until natural exit.
+                    time.sleep(0.05)
             child.wait(timeout=5)
             feeder.join(timeout=1)
             for thread in threads:
@@ -308,7 +319,12 @@ class AgyNative:
             return result
         finally:
             if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5)
+                if self.terminate_owned_child:
+                    child.kill()
+                    child.wait(timeout=5)
+                else:
+                    if child.stdin and not child.stdin.closed:
+                        child.stdin.close()
+                    child.wait()
             for pipe in (child.stdin, child.stdout, child.stderr):
                 pipe.close()

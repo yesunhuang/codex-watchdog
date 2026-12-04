@@ -194,6 +194,16 @@ def run(args):
                 except Exception as error:
                     from .agy_catalog import reason
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-update-grant')
+            elif args.command == 'agy-headless-accept':
+                from .agy_coding_grant import accept_initial
+                from .antigravity_hook import read_json
+                from .agy_catalog import register,reason
+                result=accept_initial(backend,read_json(args.acceptance,32768))
+                try:
+                    result['registry']=register(HeadlessBackend(args.runtime),path=args.registry,
+                        previous_binding_sha256=result['previous_binding_sha256'])
+                except Exception as error:
+                    result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-accept')
             elif args.command == 'agy-headless-relink-native':
                 from .agy_native_relink import relink
                 from .agy_catalog import register,reason
