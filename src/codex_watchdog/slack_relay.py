@@ -301,6 +301,10 @@ class SlackReplyRelay(ExactThreadRelay):
             f"Workspace: {target.workspace_id}, Session: {target.thread_id}. "
             f"Reply in this thread to send messages to this exact {agent_label}."
         )
+        if target.agent_kind == 'agy-headless':
+            from .agy_presentation import identity_header
+            text = ('Hello! Binding successful.\n' + identity_header(self.runtime, target, mapped=True)
+                    + '\nReply in this thread to send messages to this exact Antigravity CLI conversation.')
         try:
             resp = client.chat_postMessage(
                 channel=destination,

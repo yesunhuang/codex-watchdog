@@ -51,6 +51,15 @@ graceful shutdown of the current exact worker epoch.
 
 ## Delivery boundaries
 
+In the draft 3.2 update, Slack completions, activation messages and binding
+Hellos identify the machine, exact CLI session and current bound workspace.
+An existing authorized session bind permits a compact root path and locally
+verified Git identity; other destinations receive a stable non-sensitive label.
+The CLI working directory is labeled separately when it differs from the
+workspace. A discovered parent repository or a proposed future checkout is not
+shown as the managed repository. Local-file links in model output become plain
+labels because Slack cannot open files on another machine.
+
 Reply only under a current headless notification. Existing human allowlists and
 per-session bot grants still apply; no Codex delegate or bot grant is imported
 into the separate runtime. The backend keeps the existing last-four active

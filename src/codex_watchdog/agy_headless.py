@@ -112,8 +112,11 @@ def initialize(runtime, workspace, native, *, version):
 def redacted_output(text, binding):
     # Input is inline; no credentials are loaded into the model. Still redact
     # common token forms and exact local roots before a provider notification.
-    for path in (binding['workspace'], binding['inline_cwd'], binding['runtime'], str(Path.home())):
-        text = text.replace(path, '[local path]').replace(path.replace('\\', '/'), '[local path]')
+    from .agy_presentation import plain_file_links
+    text = plain_file_links(text)
+    for path in sorted((binding['workspace'], binding['inline_cwd'], binding['runtime'], str(Path.home())), key=len, reverse=True):
+        for spelling in {path, path.replace('\\', '/')}:
+            text = re.sub(re.escape(spelling), '[local path]', text, flags=re.I if os.name == 'nt' else 0)
     text = re.sub(r'\b(?:xox[baprs]-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{16,})\b', '[redacted token]', text)
     text = re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [redacted]', text)
     return text[:8192]
@@ -413,7 +416,7 @@ class HeadlessBackend:
             from .notifications import NotificationEvent
             event = NotificationEvent(self.target.workspace_id, 'agy_headless_result',
                 sha((work['input_id'] + '\0' + result['response_sha256']).encode()),
-                '[WatchDog] Antigravity headless completed',
+                '[WatchDog] Antigravity CLI completed',
                 redacted_output(result['response'], self.binding), relay_target=self.target,
                 source_thread_id=self.target.thread_id, source_born=result['completed_at'])
             notified = notifier.notify(event).to_dict()

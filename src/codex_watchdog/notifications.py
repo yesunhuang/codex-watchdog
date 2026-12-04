@@ -1126,11 +1126,22 @@ class EnvironmentNotifier:
                 )
                 bound_channel = routes.destination(relay_target)
             target_channel = bound_channel or self.config.slack_channel_id
+            if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless':
+                from .agy_presentation import identity_header
+                header = identity_header(self.runtime, event.relay_target,
+                    mapped=bool(bound_channel and relay_target is not None))
+                relay_text = f"{event.subject.strip()}\n{header}\n{event.message}"
+                if relay_target is not None:
+                    relay_text += ("\n\n_Reply in this Slack thread to send text to this exact "
+                                   "existing Antigravity headless conversation._")
             payload = {"channel": target_channel, "text": relay_text,
                        "unfurl_links": False, "unfurl_media": False}
         else:
             relay_target = None
             target_channel = None
+            if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless':
+                from .agy_presentation import identity_header
+                text = f"{event.subject.strip()}\n{identity_header(self.runtime, event.relay_target)}\n{event.message}"
             payload = {"text": text}
         from .notification_context import identity_hash
         identity = dict(target_sha256=identity_hash(dict(provider="slack", channel=target_channel,
