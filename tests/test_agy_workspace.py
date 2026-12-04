@@ -124,7 +124,7 @@ def test_v2_shared_rule_change_stays_behind_configuration_pin(grant):
     assert customization_snapshot(version=2)!=before
 
 
-@pytest.mark.parametrize('version',[0,3,True,'2'])
+@pytest.mark.parametrize('version',[0,4,True,'2'])
 def test_unknown_policy_version_is_not_silently_adopted(grant,version):
     grant['policy_version']=version
     with pytest.raises(AgentUnavailable):workspace.validate_grant(grant,Path(grant['workspace']['path']))

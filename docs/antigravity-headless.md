@@ -51,6 +51,63 @@ graceful shutdown of the current exact worker epoch.
 
 ## Delivery boundaries
 
+### Trusted-workspace automatic discovery (draft 3.3, Windows)
+
+Enable this experimental path once for a canonical private workspace, using an
+explicit new workspace grant with the same tool boundary as that workspace's
+accepted native qualification. The new grant must name the workspace consent
+instruction; another session's authority, bot grants and reply parents are not
+imported. Initial qualification remains an advanced, bounded acceptance step.
+
+```text
+codex-watchdog --runtime <private-workspace-control> agy-workspace-enable --qualification-runtime <accepted-runtime> --workspace-grant <new-workspace-consent.json> --channel <approved-channel-id> --authorization-reference <owner-instruction>
+codex-watchdog --runtime <private-workspace-control> agy-workspace-run
+codex-watchdog --runtime <private-workspace-control> agy-workspace-status
+codex-watchdog --runtime <private-workspace-control> agy-workspace-disable
+```
+
+Then start the qualified official CLI normally in that workspace. No new UUID
+argument is required by WatchDog. It reads bounded indexed metadata after the
+opt-in watermark, verifies the exact local native resource holder/current user,
+and creates a separate durable target/generation for each genuine new session.
+The active native writer keeps custody. After its normal exit, one fresh no-tool
+identity handshake qualifies that session for the workspace authority. The
+receipt explicitly distinguishes this session check from the earlier native
+workspace sandbox/tool tests. Only then can a new exact route and ordinary
+reply-enabled Hello be created. Existing generations/tickets are never copied.
+
+Restart reuses the saved mapping and Hello claim. Reopening the CLI blocks native
+dispatch while its writer is present. Unknown, foreign, duplicate, moved or
+changed-executable/configuration targets fail closed. A crash-left enrollment or
+native handshake claim is retained without replay; later independent sessions
+continue. This is bounded best-effort discovery: a session that exits before a
+local writer was observed is not adopted from stale/synchronized metadata.
+Metadata polling reads no titles, prompts or transcript bodies and never writes
+the vendor database. Equal-timestamp pagination uses the existing time/rowid
+index with finite snapshots and a hard VM-work budget.
+
+Disable preserves history and blocks new automatic admission/activation. It
+does not kill a native child already executing. Repeating the same explicit
+enable preserves the consent and cursor; explicit re-enable can reuse them.
+Detached OS startup is separate from this observer and has no accepted reboot,
+pre-login or original-GUI persistence guarantee. Exact vendor/native, provider,
+package, privacy and upgrade gates still apply before release or production use.
+
+For an accepted new runtime, the draft 3.3 operator command can record the
+initial authorized Slack destination before the worker starts:
+
+```text
+codex-watchdog --runtime <runtime> agy-headless-bind-slack --channel <approved-channel-id> --authorization-reference <owner-instruction> --request-id <fresh-UUID>
+```
+
+It checks the existing bot's authentication and current channel membership,
+then records explicit local OS-owner consent for the complete session target.
+It does not simulate a human Slack message, send a Hello, create a ticket or
+import bot grants. The normal lifecycle sends the first Hello after startup.
+Repeating the identical completed command is a read; an existing route or unbind
+is preserved. Later changes use the normal authorized human bind/unbind command.
+The saved provider profile and global default destination stay unchanged.
+
 In the draft 3.2 update, Slack completions, activation messages and binding
 Hellos identify the machine, exact CLI session and current bound workspace.
 An existing authorized session bind permits a compact root path and locally

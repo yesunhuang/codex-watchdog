@@ -136,9 +136,21 @@ def signed_by(path, publisher):
 
 def private_path(path, reader=None):
     """Owner and DACL check; never repair ACLs or change system policy."""
+    return _trusted_path(path,reader,system_owner=False)
+
+
+def trusted_tool_path(path,reader=None):
+    """Public pinned tools may be system/admin-owned; other writers still fail.
+
+    Never use this for private workspace, configuration or runtime data.
+    """
+    return _trusted_path(path,reader,system_owner=True)
+
+
+def _trusted_path(path,reader=None,*,system_owner):
     if sys.platform != 'win32':
         value = Path(path).lstat()
-        return value.st_uid == os.getuid() and not value.st_mode & 0o022
+        return (value.st_uid==os.getuid() or system_owner and value.st_uid==0) and not value.st_mode & 0o022
     from ctypes import wintypes as w
     reader = reader or Win32ProcessReader()
     security, kernel = reader._security, reader._kernel
@@ -158,13 +170,16 @@ def private_path(path, reader=None):
         if not current or security.GetNamedSecurityInfoW(str(path), 1, 5, ctypes.byref(owner),
                 None, ctypes.byref(acl), None, ctypes.byref(descriptor)) != 0:
             return False
-        if not owner or not acl or not security.EqualSid(current[1], owner):
+        if not owner or not acl:
             return False
         for name in ('S-1-5-18', 'S-1-5-32-544'):
             sid = ctypes.c_void_p()
             if not security.ConvertStringSidToSidW(name, ctypes.byref(sid)):
                 return False
             trusted.append(sid)
+        if (not security.EqualSid(current[1],owner)
+                and not (system_owner and any(security.EqualSid(owner,sid) for sid in trusted))):
+            return False
         header = ctypes.string_at(acl, 8)
         count = int.from_bytes(header[4:6], 'little')
         if not 0 < count <= 128:

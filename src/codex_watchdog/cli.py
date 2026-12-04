@@ -98,7 +98,24 @@ def build_parser() -> argparse.ArgumentParser:
     agy_grant=commands.add_parser('agy-headless-update-grant',help='explicit stopped-owner coding grant update; no native call')
     agy_grant.add_argument('--workspace-grant',type=_path,required=True)
     agy_grant.add_argument('--acceptance',type=_path,required=True,help='private bounded native evidence descriptor')
+    agy_accept=commands.add_parser('agy-headless-accept',help='verify initial native coding evidence before any listener/worker starts')
+    agy_accept.add_argument('--acceptance',type=_path,required=True)
+    agy_accept.add_argument('--registry',type=_path)
     agy_grant.add_argument('--registry',type=_path)
+    agy_bind=commands.add_parser('agy-headless-bind-slack',help='initial exact route authorized by the current OS owner; reuses saved authentication')
+    agy_bind.add_argument('--channel',required=True)
+    agy_bind.add_argument('--authorization-reference',required=True)
+    agy_bind.add_argument('--request-id',type=_thread_id,required=True)
+    auto_enable=commands.add_parser('agy-workspace-enable',help='once-per-workspace automatic exact CLI discovery opt-in')
+    auto_enable.add_argument('--qualification-runtime',type=_path,required=True)
+    auto_enable.add_argument('--workspace-grant',type=_path,required=True)
+    auto_enable.add_argument('--channel',required=True)
+    auto_enable.add_argument('--authorization-reference',required=True)
+    for name in ('agy-workspace-disable','agy-workspace-status','agy-workspace-run'):
+        auto=commands.add_parser(name,help='opt-in workspace discovery; never selects the latest conversation')
+        if name=='agy-workspace-run':
+            auto.add_argument('--once',action='store_true')
+            auto.add_argument('--poll-seconds',type=float,default=3)
     agy_relink=commands.add_parser('agy-headless-relink-native',help='relocate identical approved CLI bytes under a stopped owner; never re-pin')
     agy_relink.add_argument('--executable',type=_path,required=True)
     agy_relink.add_argument('--registry',type=_path)
@@ -381,6 +398,9 @@ def _prompt(message: Optional[str], prompt_file: Optional[Path]) -> str:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command.startswith('agy-workspace-'):
+        from .agy_workspace_cli import run
+        return run(args)
     if args.command.startswith('agy-headless-'):
         from .agy_commands import run
         return run(args)

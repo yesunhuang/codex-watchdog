@@ -219,13 +219,15 @@ def test_activation_producer_does_not_label_a_proposed_future_checkout(backend):
     workspace=SimpleNamespace(workspace_id=backend.target.workspace_id,
         session_id=backend.target.thread_id,repo_root=Path('/proposed/FutureCanonicalRepo'),
         relay_target=backend.target,execution_locality='process_local')
-    lifecycle=SessionLifecycle(backend.runtime,send)
     now=__import__('time').time()
+    # This presentation test does not compare Windows' different wall-clock
+    # resolutions. Use the lifecycle's supported injected clock consistently.
+    lifecycle=SessionLifecycle(backend.runtime,send,clock=lambda:now)
     lifecycle.observe(workspace,dict(exact=True,genuine_at=now,turn_active=False,queue_active=False),verified_owner=True)
     assert len(posts)==1 and posts[0]['channel']==DEST
     assert 'Workspace: workspace' in posts[0]['text'] and 'FutureCanonicalRepo' not in posts[0]['text']
     assert 'Antigravity CLI monitoring active' in posts[0]['text']
-    SessionLifecycle(backend.runtime,send).observe(workspace,
+    SessionLifecycle(backend.runtime,send,clock=lambda:now).observe(workspace,
         dict(exact=True,genuine_at=now,turn_active=False,queue_active=False),verified_owner=True)
     assert len(posts)==1
 

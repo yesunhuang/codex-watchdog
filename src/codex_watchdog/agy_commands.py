@@ -29,6 +29,12 @@ def services(backend):
     os.environ.update(prepare_launch(backend.runtime, allow_auto=False,
                                    output=lambda text: print(text, file=sys.stderr)))
     config = NotificationConfig.from_environment()
+    if backend.binding.get('workspace_auto_acceptance') is not None:
+        from .agy_workspace_authority import consent
+        from .agy_local_route import provider_context
+        value=consent(Path(backend.binding['workspace_auto_acceptance']['control']))
+        if provider_context(backend.runtime,value['provider']['channel'])!=value['provider']:
+            raise AgentUnavailable('headless_slack_workspace_authorized_provider_changed')
     if (not config.slack_relay_configured or config.slack_reply_mode != 'poll'
             or 'slack' not in config.interactive_providers):
         raise AgentUnavailable('headless_requires_existing_slack_poll_configuration')
@@ -43,6 +49,13 @@ def services(backend):
 
 
 def lifecycle(backend, notifier):
+    from .agy_workspace_authority import guard,require
+    with guard(backend):
+        if backend.binding.get('workspace_auto_acceptance') is not None:require(backend)
+        return _lifecycle(backend,notifier)
+
+
+def _lifecycle(backend, notifier):
     from .session_lifecycle import SessionLifecycle
     workspace = SimpleNamespace(session_id=backend.target.thread_id, workspace_id=backend.target.workspace_id,
         execution_locality='process_local', repo_root=Path(backend.binding['workspace']),
@@ -194,6 +207,19 @@ def run(args):
                 except Exception as error:
                     from .agy_catalog import reason
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-update-grant')
+            elif args.command == 'agy-headless-accept':
+                from .agy_coding_grant import accept_initial
+                from .antigravity_hook import read_json
+                from .agy_catalog import register,reason
+                result=accept_initial(backend,read_json(args.acceptance,32768))
+                try:
+                    result['registry']=register(HeadlessBackend(args.runtime),path=args.registry,
+                        previous_binding_sha256=result['previous_binding_sha256'])
+                except Exception as error:
+                    result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-accept')
+            elif args.command == 'agy-headless-bind-slack':
+                from .agy_local_route import bind
+                result=bind(backend,args.channel,args.authorization_reference,args.request_id)
             elif args.command == 'agy-headless-relink-native':
                 from .agy_native_relink import relink
                 from .agy_catalog import register,reason

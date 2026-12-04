@@ -13,6 +13,7 @@ from .antigravity_hook import decode, safe_path
 from .antigravity_windows import private_path
 
 MODEL = 'gemini-4-neon-high'
+MAX_NATIVE_EVENTS = 1024  # Includes bounded progress deltas, not history.
 POLICY = {
     'agentMode': '', 'toolPermission': 'strict', 'allowNonWorkspaceAccess': False,
     'useG1Credits': False, 'modelProvider': '', 'disableSlashCommands': True,
@@ -127,7 +128,7 @@ def customization_snapshot(home=None, *, version=1):
     return sha(json.dumps(value, sort_keys=True).encode())
 
 
-def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None):
+def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None, expected_permission_mode='strict'):
     """Fail the one action on any native error/tool/identity ambiguity."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
@@ -135,7 +136,7 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         return dict(base, reason='native_error_or_diagnostic')
     try:
         lines = stdout.splitlines()
-        if not 2 <= len(lines) <= 256 or any(len(line) > 65536 for line in lines):
+        if not 2 <= len(lines) <= MAX_NATIVE_EVENTS or any(len(line) > 65536 for line in lines):
             raise ValueError()
         rows = [decode(line, 65536) for line in lines]
         if (rows[0].get('event') != 'init' or rows[-1].get('event') != 'result'
@@ -145,8 +146,9 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         if str(uuid.UUID(session)) != session or expected_session is not None and session != expected_session:
             raise ValueError()
         init, result = rows[0]['init'], rows[-1]['result']
-        if (init.get('model') != MODEL or init.get('permission_mode') != 'strict'
-                or cwd is not None and Path(init.get('cwd', '')).resolve() != Path(cwd)
+        if (expected_permission_mode not in ('strict','request-review')
+                or init.get('model') != MODEL or init.get('permission_mode') != expected_permission_mode
+                or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
                 or result.get('error') or result.get('denied_actions') or type(result.get('num_turns')) is not int
                 or result['num_turns'] < 1):
@@ -197,6 +199,7 @@ class AgyNative:
         if not 1 <= timeout <= 300:
             raise ValueError('headless_deadline_invalid')
         self.timeout = timeout
+        self.terminate_owned_child = True
 
     def preflight(self):
         if (executable_hash(self.executable) != self.executable_sha256
@@ -219,6 +222,10 @@ class AgyNative:
 
     def extra_cli_args(self):
         return []
+
+
+    def environment(self):
+        return child_environment()
 
     def parse_result(self,stdout,stderr,returncode,session):
         return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd)
@@ -244,7 +251,7 @@ class AgyNative:
             if str(uuid.UUID(session)) != session:
                 raise ValueError('headless_conversation_uuid')
             argv += ['--conversation', session]
-        environment = child_environment()
+        environment = self.environment()
         options = dict(cwd=str(self.cwd), env=environment, shell=False, stdin=subprocess.PIPE,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if os.name == 'nt':
@@ -262,7 +269,9 @@ class AgyNative:
                         break
                     if len(buffers[name]) + len(data) > limit:
                         failed.set()
-                        break
+                        if self.terminate_owned_child:
+                            break
+                        continue  # Drain/discard; never deadlock a graceful-only child.
                     buffers[name].extend(data)
             except OSError:
                 failed.set()
@@ -289,9 +298,13 @@ class AgyNative:
             feeder.start()
             while child.poll() is None:
                 if failed.wait(0.02) or time.monotonic() - started >= self.timeout + 5:
-                    child.kill()  # Only this owned child handle.
                     failed.set()
-                    break
+                    if self.terminate_owned_child:
+                        child.kill()  # Only this owned child handle.
+                        break
+                    # This explicitly selected policy never signals the native
+                    # writer. Its live fence remains held until natural exit.
+                    time.sleep(0.05)
             child.wait(timeout=5)
             feeder.join(timeout=1)
             for thread in threads:
@@ -308,7 +321,12 @@ class AgyNative:
             return result
         finally:
             if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5)
+                if self.terminate_owned_child:
+                    child.kill()
+                    child.wait(timeout=5)
+                else:
+                    if child.stdin and not child.stdin.closed:
+                        child.stdin.close()
+                    child.wait()
             for pipe in (child.stdin, child.stdout, child.stderr):
                 pipe.close()

@@ -10,6 +10,8 @@ from codex_watchdog import agy_enrollment as enrollment,agy_catalog as catalog,a
 from codex_watchdog.agent_dispatch import AgentUnavailable
 from codex_watchdog.storage import StoreBusyError
 from test_agy_headless import backend
+from test_agy_workspace import grant
+from test_agy_developer_policy import developer
 
 
 @pytest.fixture
@@ -34,6 +36,26 @@ def existing(backend,monkeypatch,tmp_path):
 def enroll(existing,**kwargs):
     return enrollment.enroll_existing(existing.runtime,existing.workspace,existing.native,
                                       existing.session,version='fixture',**kwargs)
+
+
+def test_reviewed_real_project_policy_enrolls_same_uuid_but_remains_non_executable(existing,developer):
+    from codex_watchdog.agy_workspace import policy
+    from codex_watchdog.agy_commands import services
+    existing.native.cwd=existing.workspace
+    existing.vendor['native_cwd']=str(existing.workspace)
+    existing.native.session_policy=lambda:policy(developer)
+    value=enroll(existing,grant=developer)
+    assert value['conversation_id']==existing.session
+    assert value['inline_cwd']==value['workspace']==str(existing.workspace)
+    managed=headless.HeadlessBackend(existing.runtime)
+    assert managed.native.grant['policy_version']==3 and managed.native.terminate_owned_child is False
+    with pytest.raises(AgentUnavailable,match='native_acceptance_incomplete'):services(managed)
+
+
+def test_initial_acceptance_is_an_explicit_cli_operation_without_worker_arguments(tmp_path):
+    from codex_watchdog.cli import build_parser
+    args=build_parser().parse_args(['--runtime',str(tmp_path),'agy-headless-accept','--acceptance',str(tmp_path/'proof.json')])
+    assert args.command=='agy-headless-accept' and args.registry is None
 
 
 def test_existing_uuid_enrollment_and_identical_retry_make_no_model_turn(existing):

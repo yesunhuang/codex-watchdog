@@ -19,6 +19,9 @@ CONTEXT_FILES = ('AGENTS.md','GEMINI.md','.agents','.gemini','.vscode/settings.j
 
 
 def require_native_acceptance(backend=None):
+    if backend is not None and backend.binding.get('workspace_auto_acceptance') is not None:
+        from .agy_workspace_authority import require
+        return require(backend)
     if backend is None or not backend.binding.get('coding_acceptance_sha256'):
         raise AgentUnavailable('headless_workspace_native_acceptance_incomplete')
     from .agy_coding_grant import accepted
@@ -96,22 +99,30 @@ def shared_rules(home=None):
 def validate_grant(grant, workspace):
     from .agy_headless import owner_identity
     if (not isinstance(grant,dict) or grant.get('schema_version')!=1 or grant.get('tier')!=TIER
-            or type(grant.get('policy_version',1)) is not int or grant.get('policy_version',1) not in (1,2)
+            or type(grant.get('policy_version',1)) is not int or grant.get('policy_version',1) not in (1,2,3)
             or grant.get('owner')!=owner_identity() or grant.get('model')!=MODEL
             or grant.get('workspace')!=directory_identity(workspace)
             or grant.get('workspace_access')!='read-write'
             or not isinstance(grant.get('instruction_reference'),str)
             or not 1<=len(grant['instruction_reference'])<=1024
-            or grant.get('context_sha256')!=context_snapshot(workspace)):
+            or grant.get('context_sha256')!=grant_context(grant,workspace)):
         raise AgentUnavailable('headless_workspace_explicit_grant_invalid')
+    if grant.get('policy_version')==3:
+        deadline=grant.get('native_timeout_seconds',300)
+        if type(deadline) is not int or not 1<=deadline<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
     if not (workspace/'.git').exists():
         raise AgentUnavailable('headless_workspace_git_root_required')
     # Bound repository-root read only; no fetch, credential helper or Git write.
-    result=subprocess.run(['git','-C',str(workspace),'rev-parse','--show-toplevel'],
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,
-        **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
-    if result.returncode or result.stderr or len(result.stdout)>8192 or Path(result.stdout.decode('utf8').strip()).resolve()!=workspace:
-        raise AgentUnavailable('headless_workspace_git_root_mismatch')
+    if grant.get('policy_version')==3:
+        from .agy_developer_policy import validate
+        validate(grant,workspace)
+    else:
+        result=subprocess.run(['git','-C',str(workspace),'rev-parse','--show-toplevel'],
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,
+            **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+        if result.returncode or result.stderr or len(result.stdout)>8192 or Path(result.stdout.decode('utf8').strip()).resolve()!=workspace:
+            raise AgentUnavailable('headless_workspace_git_root_mismatch')
     runner=grant.get('test_runner')
     if (not isinstance(runner,dict) or set(runner)!={'python','python_sha256','script','script_sha256','requires_appcontainer'}
             or runner['requires_appcontainer'] is not True):
@@ -125,13 +136,20 @@ def validate_grant(grant, workspace):
     return grant
 
 
+def grant_context(grant,workspace):
+    if grant.get('policy_version')==3:
+        from .agy_developer_policy import context_snapshot as reviewed
+        return reviewed(workspace)
+    return context_snapshot(workspace)
+
+
 def policy(grant):
     workspace=Path(grant['workspace']['path'])
     version=grant.get('policy_version',1)
-    if type(version) is not int or version not in (1,2):
+    if type(version) is not int or version not in (1,2,3):
         raise AgentUnavailable('headless_workspace_policy_version_unsupported')
     def path_text(path):
-        return str(path).replace('\\','/') if version==2 else str(path)
+        return str(path).replace('\\','/') if version>=2 else str(path)
     value=json.loads(json.dumps(POLICY))
     value.update(agentMode='accept-edits',enableTerminalSandbox=True)
     value['permissions']={
@@ -144,7 +162,7 @@ def policy(grant):
             +['read_file('+path_text(Path.home()/name)+')' for name in ('.ssh','.aws','.codex','.gemini')]
             +['read_file('+path_text(workspace/'.env')+')']
             +['write_file('+path_text(workspace/name)+')' for name in ('.git','.env',*CONTEXT_FILES)]}
-    if version==2:
+    if version>=2:
         # strict prompts on non-read tools. request-review retains manual/denied
         # fallback for unlisted actions; only exact scoped allows may proceed.
         # Do not use auto, proceed-in-sandbox or universal permission skipping.
@@ -155,6 +173,18 @@ def policy(grant):
         value['permissions']['deny']=list(dict.fromkeys(
             value['permissions']['deny']+inherited['allow']+inherited['deny']))
         value['permissions']['ask']=inherited['ask']
+    if version==3:
+        from .agy_developer_policy import CONTEXT,git_commands,write_paths
+        value['agentMode']=''
+        # Scope writable files to this explicitly reviewed assignment. Native Git
+        # has its own literal vocabulary and cannot commit unrelated paths.
+        value['permissions']['allow']=[rule for rule in value['permissions']['allow'] if not rule.startswith('write_file(')]
+        value['permissions']['allow']+=['write_file('+path_text(workspace/item)+')' for item in write_paths(grant)]
+        value['permissions']['allow']+=['command('+item+')' for item in git_commands(grant).values()]
+        value['permissions']['deny']+=['write_file('+path_text(workspace/name)+')' for name in CONTEXT]
+        value['permissions']['deny']+=['read_file('+path_text(workspace/'.codex-watchdog')+')',
+            'write_file('+path_text(workspace/'.codex-watchdog')+')']
+        value['permissions']['deny']+=['command(Remove-Item*)','command(Write-Output*)']
     # On consumer CLI1.5.22 unsandboxed rules are ignored. Do not present one
     # as a containment guarantee. Exact command allow + actual guarded runner
     # sandbox proof are mandatory; the tier is experimental until accepted.
@@ -162,10 +192,19 @@ def policy(grant):
 
 
 class WorkspaceNative(AgyNative):
-    def __init__(self,executable,executable_sha256,configuration_sha256,workspace,grant,*,timeout=120):
+    def __init__(self,executable,executable_sha256,configuration_sha256,workspace,grant,*,timeout=None):
+        limit=grant.get('native_timeout_seconds',300) if grant.get('policy_version')==3 else 300
+        if type(limit) is not int or not 1<=limit<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
+        if timeout is None:
+            timeout=limit if grant.get('policy_version')==3 else 120
+        if type(timeout) is not int or not 1<=timeout<=300:
+            raise AgentUnavailable('headless_project_native_deadline_invalid')
+        timeout=min(timeout,limit)
         super().__init__(executable,executable_sha256,configuration_sha256,workspace,
                          timeout=timeout,configuration_version=2)
         self.grant=grant
+        self.terminate_owned_child=grant.get('policy_version')!=3
 
     def context_preflight(self):
         if os.name!='nt':
@@ -176,10 +215,18 @@ class WorkspaceNative(AgyNative):
         return policy(self.grant)
 
     def extra_cli_args(self):
-        return ['--sandbox','--mode','accept-edits']
+        return ['--sandbox'] if self.grant.get('policy_version')==3 else ['--sandbox','--mode','accept-edits']
+
+    def environment(self):
+        value=super().environment()
+        if self.grant.get('policy_version')==3:
+            # Reuse existing Git authentication; never open a login/terminal UI
+            # from a detached native turn. Missing access is a visible failure.
+            value.update(GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
+        return value
 
     def parse_result(self,stdout,stderr,returncode,session):
-        if self.grant.get('policy_version')!=2:
+        if self.grant.get('policy_version') not in (2,3):
             return super().parse_result(stdout,stderr,returncode,session)
         from .agy_coding_result import parse_capture
         return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,grant=self.grant)

@@ -45,6 +45,65 @@ General onboarding, package/upgrade gates and full parity remain unaccepted.
 
 ## Source session and handoff commands
 
+### Later project-developer increment (unreleased 3.3 source)
+
+The separately staged 3.3 increment adds reviewed policy version3 and an initial
+acceptance command. It is not included in the verified 3.2 candidate artifacts.
+Existing released monitors and 3.2 source/package acceptance stay independent.
+
+| Session setup capability | Status and proof | Remaining gate |
+| --- | --- | --- |
+| Persistent exact binding | Existing mapping, generation, queue and terminal claims survive restart; existing Windows native receipts and ownership tests | Restart needs no fresh enrollment; current executable/configuration/owner checks still apply |
+| Explicit per-session enrollment | Advanced `agy-headless-enroll` fallback. Version3 has real Windows actual-repository file/test/Git publication, AppContainer proof, five distinct native denials, fresh route and mapped Hello | Exact new assignments/policies still need their own reviewed acceptance; this is not a blanket shell or file grant |
+| Workspace opt-in automatic discovery | Implemented in draft3.3. Real Windows official-CLI stream E2E discovered two separately started UUIDs without enrollment commands, waited for normal writer exit, performed fresh identity handshakes, and delivered distinct mapped Hellos. Restart preserved exact generations/parents; opt-out blocked authority and stopped test workers normally | New workspace tool boundaries need one native qualification and explicit consent. Per-session identity is proved anew; qualification tests are not falsely attributed to new sessions. Native interactive TUI reopening, other OS/vendor versions, new bot grants and final release/package gates remain separate |
+
+Version3 pins a bounded reviewed instruction/skill manifest without deleting
+`.agents`. Executable hook/MCP JSON configurations remain unsupported. File
+writes name the explicit assignment paths. A pinned Git executable gets only
+literal, generated status/diff/fetch/fast-forward/stage/commit/non-force-push
+commands, scoped to reviewed files, author, message and the approved origin on
+`main`. Configuration/hooks and origin/branch changes invalidate the grant.
+The daemon performs only bounded local read-only Git inspection; the native CLI
+developer owns the permitted Git writes. Global settings and provider grants
+are not changed. Ordinary hook/branch-protection failures must be reported.
+The reviewed literal Git commands may use the vendor's supported outside-sandbox
+approval where metadata or existing authenticated network access requires it.
+This is command authorization, not OS filesystem containment of Git and its
+existing trusted helpers/hooks. The guarded test's AppContainer proof covers the
+test process separately; it must never be run outside to bypass a failed guard.
+Only existing Git authentication is used; detached turns disable terminal and
+Git Credential Manager interactive login prompts in their own child environment.
+
+Public pinned Git binaries may be administrator/system-owned under the same
+writer-ACL checks; this tool-specific allowance never applies to private roots,
+runtime or configuration. Native results reject ungranted commands, protected
+files, failures and missing tests after edits. Read-only turns need no invented
+test run. Initial developer acceptance requires real write/test/Git publication
+in order, AppContainer proof and five distinct negative captures for the exact
+binding/policy. Graceful-only version3 execution retains live custody until
+natural exit, including timeout/output uncertainty; it never kills the writer.
+
+```text
+codex-watchdog --runtime <new-private-runtime> agy-headless-enroll --workspace <exact-project> --native-cwd <exact-project> --conversation <existing-full-uuid> --executable <approved-agy> --sha256 <exe-pin> --configuration-sha256 <configuration-v2-pin> --workspace-grant <reviewed-version3-grant>
+codex-watchdog --runtime <new-private-runtime> agy-headless-accept --acceptance <fresh-exact-native-evidence>
+```
+
+Initial acceptance starts no listener, creates no synthetic stopped owner and
+performs no model/provider call. It preserves an immutable claim/backup and
+rejects an active native writer, an existing worker/child or an incomplete
+claim. After acceptance the normal exact-target worker and fresh authorized
+route can be used. This manual command is separate from workspace automatic
+discovery and never transfers bot grants or establishes original-editor attachment.
+
+The [trusted-workspace commands](antigravity-headless.md#trusted-workspace-automatic-discovery-draft-33-windows)
+use the existing vendor time/rowid index, a finite snapshot, bounded raw metadata
+pages and indexed local session state. History-growth tests cover 100,000 tied
+rows with constant bounded VM work and no vendor writes or transcript reads.
+Unknown/foreign/stale targets are excluded independently. A claimed enrollment
+or identity attempt is never replayed; multiple genuine sessions keep separate
+targets. Initial local-owner route consent is recorded distinctly from provider
+messages and creates no bot grants or old reply parents.
+
 These commands belong to the **unreleased source increment**, not the 3.1.0
 download. `status/show` perform no model call, create no session and do not read
 vendor titles, prompts or transcripts. Vendor UUID lookup uses its metadata

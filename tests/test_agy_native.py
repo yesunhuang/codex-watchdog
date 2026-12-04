@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from codex_watchdog.agy_native import parse_capture, MODEL
+from codex_watchdog.agy_native import parse_capture, MODEL, MAX_NATIVE_EVENTS
 
 
 def stream(session):
@@ -28,6 +28,21 @@ def test_exact_native_result_carries_session_and_model():
     assert result['conversation_id'] == session
     assert result['model'] == MODEL
     assert result['original_gui_attach'] is False
+
+
+@pytest.mark.parametrize('value',[None,'','.'])
+def test_inline_native_identity_cannot_infer_missing_cwd_from_daemon(tmp_path,monkeypatch,value):
+    monkeypatch.chdir(tmp_path);rows=stream(str(uuid.uuid4()))
+    if value is not None:rows[0]['init']['cwd']=value
+    assert parse(rows,cwd=tmp_path)['outcome']=='uncertain'
+
+
+def test_normal_chunked_progress_has_a_larger_still_finite_frame_budget():
+    rows=stream(str(uuid.uuid4()));active=copy.deepcopy(rows[2]);active['step_update']['state']='ACTIVE'
+    rows[2:2]=[active]*300
+    assert parse(rows)['outcome']=='completed'
+    rows[2:2]=[active]*MAX_NATIVE_EVENTS
+    assert parse(rows)['outcome']=='uncertain'
 
 
 @pytest.mark.parametrize('fault', ['missing_model','wrong_model','wrong_permission','wrong_session',
@@ -107,3 +122,34 @@ def test_native_resume_system_message_and_chunked_response():
     assert result['native_response_step_index'] == 13
     rows[2]['step_update']['tool_info'] = dict(name='run_command')
     assert parse(rows, expected_session=session)['outcome'] == 'uncertain'
+
+
+@pytest.mark.parametrize('fault',['deadline','output_budget','before_feed'])
+def test_graceful_only_policy_never_kills_the_owned_native_writer(tmp_path,monkeypatch,fault):
+    import io
+    from types import SimpleNamespace
+    from codex_watchdog import agy_native as module
+    class Child:
+        def __init__(self):
+            self.stdin=io.BytesIO();self.stdout=io.BytesIO(b'x'*300000 if fault=='output_budget' else b'not a vendor stream')
+            self.stderr=io.BytesIO();self.pid=12345;self.returncode=0;self.polls=0;self.waited=False
+        def poll(self):
+            self.polls+=1
+            return None if self.polls<4 else 0
+        def wait(self,**kwargs):self.waited=True;return 0
+        def kill(self):pytest.fail('graceful policy must never kill a native child')
+    child=Child()
+    monkeypatch.setattr(module.subprocess,'Popen',lambda *a,**k:child)
+    monkeypatch.setattr(module,'process_identity',lambda pid:dict(pid=pid,birth='fixture'))
+    clock=iter([0,10,10,10,10,10])
+    monkeypatch.setattr(module,'time',SimpleNamespace(monotonic=lambda:next(clock,10),sleep=lambda delay:None))
+    native=module.AgyNative(tmp_path/'agy','a','b',tmp_path,timeout=1)
+    native.terminate_owned_child=False;native.preflight=lambda:None
+    def claim(process):
+        if fault=='before_feed':raise OSError('durable pre-feed failure')
+    if fault=='before_feed':
+        with pytest.raises(OSError):native.run('not submitted',before_feed=claim)
+    else:
+        result=native.run('reviewed finite input',before_feed=claim)
+        assert result['outcome']=='uncertain' and result['automatic_retry'] is False
+    assert child.waited and child.stdin.closed

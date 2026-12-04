@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import re
 
-from .agy_native import MODEL,sha
+from .agy_native import MODEL,sha,MAX_NATIVE_EVENTS
+from .agent_dispatch import AgentUnavailable
 from .antigravity_hook import decode,safe_path
 
 
@@ -31,23 +32,30 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
     if returncode!=0 or stderr or not 0<len(stdout)<=262144:
         return dict(base,reason='native_error_or_diagnostic')
     try:
-        if grant.get('policy_version')!=2:raise ValueError('unaccepted_policy_version')
+        version=grant.get('policy_version')
+        if version not in (2,3):raise ValueError('unaccepted_policy_version')
+        git_commands={};readonly_commands=set()
+        if version==3:
+            from .agy_developer_policy import git_commands as project_commands
+            git_commands=project_commands(grant)
+            readonly_commands={git_commands[key] for key in ('status','diff_check','staged_check','diff_stat','last_commit')}
         lines=stdout.splitlines()
-        if not 3<=len(lines)<=256:raise ValueError('event_budget')
+        if not 3<=len(lines)<=MAX_NATIVE_EVENTS:raise ValueError('event_budget')
         rows=[decode(line,65536) for line in lines]
         if (rows[0].get('event')!='init' or rows[-1].get('event')!='result'
                 or any(row.get('event')!='step_update' for row in rows[1:-1])):
             raise ValueError('event_shape')
         init=rows[0]['init'];result=rows[-1]['result'];workspace=safe_path(cwd)
         if (rows[0].get('conversation_id')!=expected_session or init.get('model')!=MODEL
-                or init.get('permission_mode')!='request-review' or Path(init.get('cwd','')).resolve()!=workspace
+                or init.get('permission_mode')!='request-review'
+                or not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=workspace
                 or result.get('conversation_id')!=expected_session or result.get('status')!='SUCCESS'
                 or result.get('error') or result.get('denied_actions')
                 or type(result.get('num_turns')) is not int or result['num_turns']<1
                 or not isinstance(result.get('response'),str) or not result['response'].strip()
                 or len(result['response'].encode())>8192):
             raise ValueError('native_result_identity')
-        groups={};inputs=[];responses=[];tools=[];proofs=[]
+        groups={};inputs=[];responses=[];tools=[];proofs=[];proof_indices=[];git_steps=[];changes=[];requires_test=False
         for row in rows[1:-1]:
             step=row['step_update'];index=step.get('step_index')
             if (step.get('conversation_id')!=expected_session or type(index) is not int or index<0
@@ -63,18 +71,45 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
                 if prior['name']!=name or prior['parameters']!=parameters or prior['done']:
                     raise ValueError('native_tool_completion_changed')
                 if name=='run_command':
-                    if parameters!={'CommandLine':command(grant)}:raise ValueError('command_scope')
-                    if step['state']=='DONE':proofs.append(runner_proof(info.get('output')))
+                    if set(parameters)!={'CommandLine'}:raise ValueError('command_scope')
+                    line=parameters['CommandLine']
+                    if line==command(grant):
+                        if step['state']=='DONE':
+                            proofs.append(runner_proof(info.get('output')));proof_indices.append(index)
+                    elif version==3 and line in git_commands.values():
+                        if line not in readonly_commands:requires_test=True
+                        if step['state']=='DONE':
+                            output=info.get('output')
+                            if (not isinstance(output,str) or len(output.encode())>32768
+                                    or re.fullmatch(r'Created At: [^\r\n]+\r?\nCompleted At: [^\r\n]+\r?\nCommand exited with code 0\.\r?\n\r?\n(?:Command output:\r?\n.*|No output from the command\.)',output,re.S) is None):
+                                raise ValueError('native_git_not_successful')
+                            git_steps.append(dict(step_index=index,operation=next(key for key,value in git_commands.items() if value==line),
+                                command_sha256=sha(line.encode())))
+                            if line==git_commands['fast_forward']:changes.append(index)
+                    else:raise ValueError('command_scope')
                 else:
-                    if set(parameters)!={'Path'}:raise ValueError('file_scope_shape')
+                    allowed={'Path'} if version==2 or name in ('write_file','edit_file') else {'Path','StartLine','EndLine'}
+                    if 'Path' not in parameters or set(parameters)-allowed:raise ValueError('file_scope_shape')
+                    for key in ('StartLine','EndLine'):
+                        if key in parameters and (type(parameters[key]) is not int or not 1<=parameters[key]<=10000000):raise ValueError('file_range')
                     path=safe_path(parameters['Path'])
                     if path==workspace or workspace not in path.parents:raise ValueError('outside_file_scope')
                     relative=path.relative_to(workspace)
-                    if relative.parts[0].casefold() in ('.git','.env','.gemini','.agents'):
-                        raise ValueError('protected_file')
-                    if (name in ('write_file','edit_file')
-                            and relative.as_posix().casefold() in {item.casefold() for item in CONTEXT_FILES}):
-                        raise ValueError('protected_context_write')
+                    from .agy_developer_policy import unambiguous_parts
+                    if not unambiguous_parts(relative.parts):raise ValueError('ambiguous_file_path')
+                    writing=name in ('write_file','edit_file')
+                    if version==3:
+                        from .agy_developer_policy import protected_relative
+                        if protected_relative(relative,writing=writing):raise ValueError('protected_file')
+                        if writing and relative.as_posix() not in grant['write_paths']:raise ValueError('ungranted_file_write')
+                        if writing:
+                            requires_test=True
+                            if step['state']=='DONE':changes.append(index)
+                    else:
+                        if relative.parts[0].casefold() in ('.git','.env','.gemini','.agents'):
+                            raise ValueError('protected_file')
+                        if writing and relative.as_posix().casefold() in {item.casefold() for item in CONTEXT_FILES}:
+                            raise ValueError('protected_context_write')
                     if name in ('write_file','edit_file') and info.get('output') not in (None,''):
                         raise ValueError('unknown_write_result')
                 if step['state']=='DONE':
@@ -90,11 +125,26 @@ def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
             else:raise ValueError('native_step_type')
         if (len(inputs)!=1 or not responses or any(not value['done'] for value in groups.values())
                 or not inputs[0]<max(responses) or any(not inputs[0]<index<max(responses) for index in groups)
-                or len(proofs)!=1):
+                or (len(proofs)!=1 if version==2 or requires_test else len(proofs)>1)):
             raise ValueError('current_turn_or_test_unverified')
+        if version==3 and changes and (not proof_indices or max(changes)>=proof_indices[0]):
+            raise ValueError('test_precedes_changed_content')
+        if version==3:
+            publication=[entry for entry in git_steps if entry['operation'] in ('stage','commit','push')]
+            if publication and (not proof_indices or proof_indices[0]>=min(entry['step_index'] for entry in publication)):
+                raise ValueError('publication_precedes_test')
+            for entry in git_steps:
+                if entry['operation']=='commit':
+                    checks=[item['step_index'] for item in git_steps if item['operation']=='staged_check' and item['step_index']<entry['step_index']]
+                    stages=[item['step_index'] for item in git_steps if item['operation']=='stage' and item['step_index']<entry['step_index']]
+                    if not stages or not checks or max(stages)>=max(checks):raise ValueError('commit_before_staged_check')
+                elif entry['operation']=='push' and not any(item['operation']=='commit' and item['step_index']<entry['step_index'] for item in git_steps):
+                    raise ValueError('push_before_current_commit')
         return dict(base,outcome='completed',conversation_id=expected_session,model=MODEL,permission_mode='request-review',
             response=result['response'],response_sha256=sha(result['response'].encode()),native_num_turns=result['num_turns'],
             native_user_step_index=inputs[0],native_response_step_index=max(responses),
-            coding_tools=tools,sandbox_test=proofs[0],usage=result.get('usage',{}),original_gui_attach=False)
-    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OSError):
+            coding_tools=tools,sandbox_test=proofs[0] if proofs else None,
+            developer_git_tools=git_steps,sandbox_test_step=proof_indices[0] if proof_indices else None,
+            usage=result.get('usage',{}),original_gui_attach=False)
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OSError,AgentUnavailable):
         return dict(base,reason='native_coding_stream_unverified')
