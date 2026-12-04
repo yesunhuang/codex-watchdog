@@ -24,8 +24,18 @@ from .antigravity_windows import private_path
 from .storage import FileLock,InstructionStore
 
 
-def native(value):
-    child=WorkspaceNative(Path(value['executable']),value['executable_sha256'],
+class WorkspaceIdentityNative(WorkspaceNative):
+    def parse_result(self,stdout,stderr,returncode,session):
+        from .agy_native import parse_capture
+        result=parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,
+            expected_permission_mode='request-review')
+        if result['outcome']=='completed':result['coding_tools']=[]  # The text parser rejected every tool event.
+        return result
+
+
+def native(value,*,identity_only=False):
+    kind=WorkspaceIdentityNative if identity_only else WorkspaceNative
+    child=kind(Path(value['executable']),value['executable_sha256'],
         value['configuration_sha256'],Path(value['root']['path']),value['grant'])
     # No automatic discovery/activation path may force-terminate native writers.
     child.terminate_owned_child=False
@@ -118,7 +128,7 @@ def activate(control,value,cid,item):
     """Fresh identity handshake, not a copied per-session native coding proof."""
     from .agy_presence import busy
     from .agy_coding_grant import basis
-    backend=HeadlessBackend(Path(item['runtime']));child=native(value)
+    backend=HeadlessBackend(Path(item['runtime']));child=native(value,identity_only=True)
     with ExitStack() as locks:
         for path in (reserve_session(backend.binding),backend.directory/'worker.lock',backend.directory/'admission.lock'):
             locks.enter_context(FileLock(path))

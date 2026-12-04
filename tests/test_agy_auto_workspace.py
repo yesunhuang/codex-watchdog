@@ -55,6 +55,21 @@ def test_workspace_consent_is_new_authority_not_session_grants_or_provider_effec
     assert qualified.queue.summary()=={}
 
 
+def test_workspace_handshake_text_parser_proves_actual_request_review_without_relaxing_coding(tmp_path):
+    from test_agy_native import stream
+    from codex_watchdog.agy_native import parse_capture
+    cid=str(uuid.uuid4());rows=stream(cid)
+    rows[0]['init'].update(cwd=str(tmp_path),permission_mode='request-review')
+    data=('\n'.join(json.dumps(row) for row in rows)+'\n').encode()
+    assert parse_capture(data,b'',0,expected_session=cid,cwd=tmp_path)['outcome']=='uncertain'
+    parser=lambda value,stderr=b'':auto.WorkspaceIdentityNative.parse_result(SimpleNamespace(cwd=tmp_path),value,stderr,0,cid)
+    result=parser(data)
+    assert result['outcome']=='completed' and result['permission_mode']=='request-review' and result['coding_tools']==[]
+    assert parser(data,b'unrelated diagnostic')['outcome']=='uncertain'
+    rows[2]['step_update'].update(step_type='tool',tool_info=dict(name='read_file'))
+    assert parser(('\n'.join(json.dumps(row) for row in rows)+'\n').encode())['outcome']=='uncertain'
+
+
 def test_repeated_explicit_enable_reuses_state_and_disable_can_be_explicitly_reenabled(enabled):
     control,value,qualified=enabled;original=(control/'consent.json').read_bytes()
     for disabled in (False,True):
@@ -106,7 +121,7 @@ def test_fresh_activation_is_distinct_and_keeps_qualification_truthful(enabled,m
     monkeypatch.setattr(agy_presence,'busy',lambda cid:False)
     monkeypatch.setattr(auto,'vendor_session',lambda *args:dict(idle=True,step_count=10))
     monkeypatch.setattr(auto,'process_identity',lambda pid:(_ for _ in ()).throw(AgentUnavailable('headless_process_unavailable')))
-    monkeypatch.setattr(auto,'native',lambda value:child)
+    monkeypatch.setattr(auto,'native',lambda value,**kwargs:child)
     def run(prompt,*,session,before_feed,capture_sink):
         assert session==cid
         before_feed(dict(pid=34567,birth='new-child'))
@@ -129,7 +144,7 @@ def test_active_native_holder_defers_before_any_handshake_claim(enabled,monkeypa
     control,value,qualified=enabled;cid,item,child=new_target(enabled,monkeypatch)
     from codex_watchdog import agy_presence
     monkeypatch.setattr(agy_presence,'busy',lambda cid:True)
-    monkeypatch.setattr(auto,'native',lambda value:child)
+    monkeypatch.setattr(auto,'native',lambda value,**kwargs:child)
     assert auto.activate(control,value,cid,item)==dict(status='waiting')
     assert not (Path(item['runtime'])/'agy-headless/workspace-activation.claim.json').exists()
 
@@ -138,7 +153,7 @@ def test_failed_or_crash_left_claim_never_runs_native_again(enabled,monkeypatch)
     control,value,qualified=enabled;cid,item,child=new_target(enabled,monkeypatch)
     from codex_watchdog import agy_presence
     monkeypatch.setattr(agy_presence,'busy',lambda cid:False)
-    monkeypatch.setattr(auto,'native',lambda value:child)
+    monkeypatch.setattr(auto,'native',lambda value,**kwargs:child)
     monkeypatch.setattr(auto,'vendor_session',lambda *args:dict(idle=True,step_count=10))
     monkeypatch.setattr(auto,'process_identity',lambda pid:(_ for _ in ()).throw(AgentUnavailable('headless_process_unavailable')))
     claim=Path(item['runtime'])/'agy-headless/workspace-activation.claim.json';claim.write_text('uncertain retained claim')

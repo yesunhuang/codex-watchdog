@@ -128,7 +128,7 @@ def customization_snapshot(home=None, *, version=1):
     return sha(json.dumps(value, sort_keys=True).encode())
 
 
-def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None):
+def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None, expected_permission_mode='strict'):
     """Fail the one action on any native error/tool/identity ambiguity."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
@@ -146,7 +146,8 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
         if str(uuid.UUID(session)) != session or expected_session is not None and session != expected_session:
             raise ValueError()
         init, result = rows[0]['init'], rows[-1]['result']
-        if (init.get('model') != MODEL or init.get('permission_mode') != 'strict'
+        if (expected_permission_mode not in ('strict','request-review')
+                or init.get('model') != MODEL or init.get('permission_mode') != expected_permission_mode
                 or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
                 or result.get('error') or result.get('denied_actions') or type(result.get('num_turns')) is not int
