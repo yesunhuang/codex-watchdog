@@ -88,6 +88,8 @@ def main() -> None:
     shutil.copy2(ROOT / "docs/antigravity-headless.md", package / "antigravity-headless.md")
     shutil.copy2(ROOT / "docs/antigravity-parity.md", package / "antigravity-parity.md")
     shutil.copy2(ROOT / "docs/antigravity-model-neutral.md", package / "antigravity-model-neutral.md")
+    shutil.copy2(ROOT / "docs/antigravity-canonical.md", package / "antigravity-canonical.md")
+    shutil.copy2(ROOT / "docs/antigravity-existing-native-schema.md", package / "antigravity-existing-native-schema.md")
     shutil.copy2(ROOT / "docs/FEISHU_LARK.md", package / "FEISHU_LARK.md")
     shutil.copy2(ROOT / "docs/MESSAGING_SETUP.md", package / "MESSAGING_SETUP.md")
     shutil.copy2(ROOT / "docs/SETUP.md", package / "SETUP.md")

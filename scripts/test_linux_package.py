@@ -110,6 +110,7 @@ def validate_archive(package: Path) -> dict:
     assert manifest["schema_version"] == 1 and len(manifest["source_commit"]) == 40
     allowed = {"codex-watchdog", "LICENSE", "LINUX_PACKAGE.md", "FEISHU_LARK.md", "MESSAGING_SETUP.md", "SETUP.md", "ONEBOT_QQ.md", "ONEBOT_REUSE.md", "SESSION_BINDING.md", "SESSION_ACCESS.md", "NOTIFICATION_RECEIPTS.md", "NOTIFICATION_RETENTION.md", "SESSION_ACTIVITY.md", "PLATFORM_SUPPORT.md", "THIRD_PARTY_NOTICES.md",
                "THIRD_PARTY_LICENSES/README.md", "THIRD_PARTY_LICENSES/inventory.json", "antigravity-headless.md", "antigravity-parity.md", "antigravity-model-neutral.md"}
+    allowed.update({"antigravity-canonical.md", "antigravity-existing-native-schema.md"})
     inventory = json.loads((package / "THIRD_PARTY_LICENSES/inventory.json").read_text())
     assert inventory["schema_version"] == 1
     packages = {item["name"] for item in inventory["packages"]}
@@ -126,6 +127,8 @@ def validate_archive(package: Path) -> dict:
     assert {p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()} == allowed | {"package-manifest.json"}
     assert not any(p.is_symlink() for p in package.rglob("*"))
     assert all(digest(package / name) == sha for name, sha in manifest["files"].items())
+    for guide in ("antigravity-canonical.md", "antigravity-existing-native-schema.md"):
+        assert (package / guide).read_bytes().replace(b"\r\n", b"\n") == (ROOT / "docs" / guide).read_bytes().replace(b"\r\n", b"\n")
     rollback_guide = (package / "NOTIFICATION_RECEIPTS.md").read_text(encoding="utf-8")
     assert all(text in rollback_guide for text in ("notification-receipts-export", "--runtime", "sent", "uncertain"))
     retention_guide = (package / "NOTIFICATION_RETENTION.md").read_text(encoding="utf-8")
