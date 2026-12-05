@@ -91,6 +91,42 @@ def process_snapshot(pid):
                 cwd_identity=list(cwd_identity[:4]))
 
 
+def qualify_owned_launch(executable, workspace, expected_sha256, *, child=None):
+    """Qualify a Google-signed owned headless child, never an existing TUI.
+
+    Called before launch and again before the owning parent feeds stdin.
+    This grants no tools and never acquires another conversation's writer lock.
+    """
+    if sys.platform != 'darwin':
+        _refuse('platform_unavailable')
+    executable, workspace = safe_path(executable), safe_path(workspace)
+    image = _identity(executable, tool=True)
+    root = _identity(workspace, directory=True)
+    if executable_hash(executable) != expected_sha256:
+        _refuse('executable_changed')
+    requirement = '=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"'
+    checked = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R', requirement,
+        str(executable)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, timeout=10, check=False)
+    if checked.returncode:
+        _refuse('google_signature_unverified')
+    result = dict(uid=os.getuid(), executable_identity=list(image), workspace_identity=list(root[:4]),
+                  google_signature_verified=True, owned_child=False)
+    if child is not None:
+        process = process_snapshot(child['pid'])
+        if (process['birth'] != child['birth'] or process['image'] != str(executable)
+                or process['image_identity'] != list(image) or process['cwd'] != str(workspace)
+                or _darwin_parent_pid(child['pid']) != os.getpid()):
+            _refuse('owned_child_identity_changed')
+        if process_snapshot(child['pid']) != process:
+            _refuse('owned_child_identity_changed')
+        result.update(owned_child=True, process=process, parent_pid=os.getpid())
+    if (_identity(executable, tool=True) != image
+            or _identity(workspace, directory=True) != root):
+        _refuse('owned_launch_paths_changed')
+    return result
+
+
 def native_owner(session, workspace, executable, *, expected=None):
     """Return exact held interactive CLI proof, or None for verified idle.
 

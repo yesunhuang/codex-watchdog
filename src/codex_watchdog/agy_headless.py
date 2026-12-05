@@ -30,6 +30,8 @@ from .storage import FileLock, InstructionStore, StoreBusyError
 KIND = 'agy-headless'
 BIND_PROMPT = ('This is the first controlled turn of an explicitly owned WatchDog headless '
                'text-only session. Do not use tools or read files. Reply exactly: AGY_HEADLESS_BOUND')
+TEXT_INPUT_PREFIX = ('WatchDog headless text-only input. Do not use tools, read local files, '
+                     'modify repositories or execute commands. Answer using only this text.\n\n')
 
 
 def write_new(path, value):
@@ -64,6 +66,16 @@ def owner_identity():
             reader._kernel.CloseHandle(handle)
 
 
+def qualify_owned_native(native, *, child=None):
+    """OS proof boundary shared by canonical bootstrap and admitted FIFO work."""
+    import sys
+    if sys.platform == 'darwin':
+        from .agy_macos import qualify_owned_launch
+        return qualify_owned_launch(native.executable, native.cwd,
+                                    native.executable_sha256, child=child)
+    return None
+
+
 def initialize(runtime, workspace, native, *, version):
     """Explicit opt-in only. A crash-left first invocation is never repeated."""
     runtime, workspace = safe_path(runtime), safe_path(workspace)
@@ -75,6 +87,7 @@ def initialize(runtime, workspace, native, *, version):
     if not private_path(runtime) or next(runtime.iterdir(), None) is not None:
         raise AgentUnavailable('headless_new_private_runtime_required')
     native.preflight()
+    qualify_owned_native(native)
     directory = runtime / KIND
     directory.mkdir(mode=0o700)
     generation = str(uuid.uuid4())
@@ -87,8 +100,12 @@ def initialize(runtime, workspace, native, *, version):
                  configuration_snapshot_version=configuration_version,inline_cwd=str(native.cwd),
                  native_stdin_sha256=sha(user_message(BIND_PROMPT)))
     write_new(directory / 'bootstrap.claim.json', claim)
-    result = native.run(BIND_PROMPT, before_feed=lambda child:
-        InstructionStore._atomic_json(directory / 'native-child.json', child))
+    def before_feed(child):
+        proof = qualify_owned_native(native, child=child)
+        if proof is not None:
+            write_new(directory / 'bootstrap-darwin.json', proof)
+        InstructionStore._atomic_json(directory / 'native-child.json', child)
+    result = native.run(BIND_PROMPT, before_feed=before_feed)
     write_new(directory / 'bootstrap.receipt.json', result)
     if result.get('outcome') != 'completed' or result.get('response', '').strip() != 'AGY_HEADLESS_BOUND':
         raise AgentUnavailable('headless_bootstrap_unverified_no_automatic_retry')
@@ -134,25 +151,81 @@ class HeadlessBackend:
             raise AgentUnavailable('headless_runtime_marker_target_changed')
         schema=self.binding.get('schema_version')
         configuration_version=self.binding.get('configuration_snapshot_version',1)
-        if (type(schema) is not int or schema not in (1,2) or configuration_version!=schema
+        valid_config_version=(configuration_version==schema if schema in (1,2,3) else configuration_version==3)
+        if (type(schema) is not int or schema not in (1,2,3,4) or not valid_config_version
                 or self.target.agent_kind != KIND
                 or self.binding.get('agent_kind') != KIND
                 or self.binding.get('generation') != self.target.owner_generation
                 or self.binding.get('conversation_id') != self.target.thread_id
                 or self.binding.get('runtime') != str(self.runtime)
-                or self.binding.get('owner') != owner_identity()
-                or self.binding.get('model') != MODEL):
+                or self.binding.get('owner') != owner_identity()):
             raise AgentUnavailable('headless_binding_identity_invalid')
-        if self.binding.get('tool_tier') is not None:
-            from .agy_workspace import WorkspaceNative,TIER
-            if schema!=2 or self.binding['tool_tier']!=TIER:
-                raise AgentUnavailable('headless_workspace_tier_unsupported')
-            self.native=WorkspaceNative(self.binding['executable'],self.binding['executable_sha256'],
-                self.binding['configuration_sha256'],self.binding['inline_cwd'],self.binding['workspace_grant'])
+        if schema in (1,2):
+            if self.binding.get('model') != MODEL:
+                raise AgentUnavailable('headless_binding_identity_invalid')
+            if self.binding.get('tool_tier') is not None:
+                from .agy_workspace import WorkspaceNative,TIER
+                if schema!=2 or self.binding['tool_tier']!=TIER:
+                    raise AgentUnavailable('headless_workspace_tier_unsupported')
+                self.native=WorkspaceNative(self.binding['executable'],self.binding['executable_sha256'],
+                    self.binding['configuration_sha256'],self.binding['inline_cwd'],self.binding['workspace_grant'])
+            else:
+                self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
+                                        self.binding['configuration_sha256'], self.binding['inline_cwd'],
+                                        configuration_version=configuration_version)
+        elif schema == 3:
+            # Schema v3: explicitly consented text-only managed session supporting
+            # concrete user-selected model+effort (Neon or Carbon) with strict 6-class deny.
+            if (self.binding.get('tool_tier') is not None
+                    or self.binding.get('text_only_consented') is not True
+                    or not isinstance(self.binding.get('workspace_auto_acceptance'), dict)
+                    or not isinstance(self.binding.get('native_workspace_identity'), dict)
+                    or not isinstance(self.binding.get('workspace_context_sha256'), str)
+                    or len(self.binding['workspace_context_sha256']) != 64):
+                raise AgentUnavailable('headless_binding_identity_invalid')
+            from .agy_external_output import ExternalConsentedNative
+            from .agy_native import exact_attempt_model
+            from .agy_session_selection import validate_selection
+            bound_model, bound_effort = validate_selection(
+                self.binding.get('model'), self.binding.get('effort')
+            )
+            exact_attempt_model(bound_model)
+            self.native = ExternalConsentedNative(
+                self.binding['executable'],
+                self.binding['executable_sha256'],
+                self.binding['configuration_sha256'],
+                self.binding['inline_cwd'],
+                expected_workspace_identity=self.binding['native_workspace_identity'],
+                expected_context_sha256=self.binding['workspace_context_sha256'],
+                effort=bound_effort,
+                configuration_version=3,
+            )
         else:
-            self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
-                                    self.binding['configuration_sha256'], self.binding['inline_cwd'],
-                                    configuration_version=configuration_version)
+            # Schema v4: one explicitly qualified existing-native session preserving
+            # literal request-review + sandbox settings through the canonical lifecycle.
+            if (self.binding.get('tool_tier') is not None
+                    or self.binding.get('text_only_consented') is not False
+                    or not isinstance(self.binding.get('workspace_auto_acceptance'), dict)
+                    or not isinstance(self.binding.get('native_workspace_identity'), dict)
+                    or not isinstance(self.binding.get('workspace_context_sha256'), str)
+                    or len(self.binding['workspace_context_sha256']) != 64
+                    or not isinstance(self.binding.get('native_policy'), dict)):
+                raise AgentUnavailable('headless_binding_identity_invalid')
+            from .agy_existing_native import ExistingNativeQualified, validate_native_policy
+            native_policy = validate_native_policy(self.binding['native_policy'])
+            if (native_policy['conversation_id'] != self.target.thread_id
+                    or native_policy['model'] != self.binding.get('model')
+                    or native_policy['effort'] != self.binding.get('effort')):
+                raise AgentUnavailable('headless_binding_identity_invalid')
+            self.native = ExistingNativeQualified(
+                self.binding['executable'],
+                self.binding['executable_sha256'],
+                self.binding['configuration_sha256'],
+                self.binding['inline_cwd'],
+                expected_workspace_identity=self.binding['native_workspace_identity'],
+                expected_context_sha256=self.binding['workspace_context_sha256'],
+                native_policy=native_policy,
+            )
         if self.binding.get('workspace_auto_acceptance') is not None:self.native.terminate_owned_child=False
         if self.binding.get('policy_sha256')!=sha(encoded(self.native.session_policy()).encode()):
             raise AgentUnavailable('headless_binding_policy_changed')
@@ -257,6 +330,9 @@ class HeadlessBackend:
             if self.binding.get('tool_tier') is not None:
                 from .agy_workspace import require_native_acceptance
                 require_native_acceptance(self)
+            elif self.binding.get('workspace_auto_acceptance') is not None:
+                from .agy_workspace_authority import require
+                require(self)
             from .agy_handoff import paused
             handed_off = paused(self)
             if not handed_off:
@@ -348,6 +424,7 @@ class HeadlessBackend:
             return dict(status='native_conversation_still_open')
         self.native.preflight()
         self.native.check_session(self.target.thread_id)
+        qualify_owned_native(self.native)
         from .agy_workspace_authority import guard
         with guard(self),FileLock(self.directory / 'admission.lock'):
             if self.binding.get('workspace_auto_acceptance') is not None:
@@ -365,8 +442,12 @@ class HeadlessBackend:
         try:
             if not 0 <= time.time() - work['admitted'] < 72 * 3600:
                 raise AgentUnavailable('headless_source_expired')
-            prefix = ('WatchDog headless text-only input. Do not use tools, read local files, '
-                      'modify repositories or execute commands. Answer using only this text.\n\n')
+            prefix = (
+                'WatchDog input for this qualified existing native session. '
+                'Preserve existing native policy and report any refusal honestly.\n\n'
+                if self.binding.get('schema_version') == 4
+                else TEXT_INPUT_PREFIX
+            )
             if self.binding.get('tool_tier') is not None:
                 from .agy_workspace import command
                 prefix=('WatchDog input for this explicitly authorized workspace coding tier. '
@@ -392,11 +473,14 @@ class HeadlessBackend:
             write_new(attempts / (attempt_key + '.claim.json'),
                 dict(schema_version=1, input_id=work['input_id'], target=self.target.to_dict(),
                      payload_sha256=work['payload_sha256'], native_stdin_sha256=stdin_sha256,
-                     executable_sha256=self.binding['executable_sha256'], model=MODEL,
+                     executable_sha256=self.binding['executable_sha256'], model=self.binding['model'],
                      policy_sha256=self.binding['policy_sha256'], owner=self.binding['owner'],
                      worker_epoch=self.worker['worker_epoch'], claimed_at=time.time()))
             def before_feed(child):
                 self._check_paths()
+                proof = qualify_owned_native(self.native, child=child)
+                if proof is not None:
+                    write_new(attempts / (attempt_key + '.darwin.json'), proof)
                 if self.binding.get('workspace_auto_acceptance') is not None:
                     from .agy_workspace_authority import require
                     require(self)
@@ -410,8 +494,11 @@ class HeadlessBackend:
                 directory = self.directory / 'diagnostic-captures'
                 directory.mkdir(mode=0o700, exist_ok=True)
                 write_new(directory / (sha(work['input_id'].encode()) + '.json'), capture)
-            result = self.native.run(native_prompt, session=self.target.thread_id, before_feed=before_feed,
-                                     capture_sink=capture_sink if self.diagnostic_capture else None)
+            run_kwargs = dict(session=self.target.thread_id, before_feed=before_feed,
+                              capture_sink=capture_sink if self.diagnostic_capture else None)
+            if self.binding.get('schema_version') in (3, 4):
+                run_kwargs['expected_model'] = self.binding['model']
+            result = self.native.run(native_prompt, **run_kwargs)
             if result.get('outcome')=='completed' and self.binding.get('tool_tier') is not None:
                 self._check_paths()
                 from .agy_workspace import require_native_acceptance
@@ -420,27 +507,117 @@ class HeadlessBackend:
             result = dict(outcome='uncertain', reason=type(error).__name__)
         finally:
             self.busy = False
+        return self._finish_work(work, result, notifier, stdin_sha256=stdin_sha256)
+
+    def _finish_work(self, work, result, notifier, *, stdin_sha256):
+        """Single canonical queue-result/notification path for accepted native IO."""
+        if self.worker is None or not self._owns_lifetime(self.worker):
+            raise AgentUnavailable('headless_completed_result_requires_owned_worker')
+        delivery_withheld = False
+        if result.get('outcome') == 'completed' and self.binding.get('schema_version') in (3, 4):
+            from .agy_external_output import reason as safe_reason
+            from .agy_workspace_authority import require, consent
+            from .session_routes import SessionRoutes
+            from .slack_poll import SlackPollingThreadStore
+            try:
+                self._check_paths()
+                self.native.preflight()
+                require(self)
+                value = consent(Path(self.binding['workspace_auto_acceptance']['control']))
+                routes = SessionRoutes(SlackPollingThreadStore(self.runtime), scope=value['provider']['scope'])
+                if routes.destination(self.target) is None:
+                    raise AgentUnavailable('headless_completed_result_requires_authorized_route')
+            except Exception as error:
+                delivery_withheld = True
+                result = dict(
+                    result,
+                    outcome='uncertain',
+                    native_outcome='completed',
+                    native_completed=True,
+                    delivery_withheld=True,
+                    delivery_withheld_reason=safe_reason(error),
+                )
         result.update(input_id=work['input_id'], payload_sha256=work['payload_sha256'],
                       native_stdin_sha256=stdin_sha256,
                       target=self.target.to_dict(), worker_epoch=self.worker['worker_epoch'],
                       completed_at=time.time(), automatic_retry=False)
         self.queue.finish(work, result)
-        if result['outcome'] == 'completed':
+        if result['outcome'] == 'completed' and not delivery_withheld:
             # One claim before notify; a crash-left claim is terminal. Existing
             # notifier also durably claims the actual provider payload/address.
             claims = self.directory / 'notifications'
             claims.mkdir(mode=0o700, exist_ok=True)
             path = claims / (sha(work['input_id'].encode()) + '.claim.json')
             write_new(path, dict(input_id=work['input_id'], response_sha256=result['response_sha256']))
+            from .agy_presentation import managed_presentation
             from .notifications import NotificationEvent
             event = NotificationEvent(self.target.workspace_id, 'agy_headless_result',
                 sha((work['input_id'] + '\0' + result['response_sha256']).encode()),
                 '[WatchDog] Antigravity CLI completed',
                 redacted_output(result['response'], self.binding), relay_target=self.target,
-                source_thread_id=self.target.thread_id, source_born=result['completed_at'])
+                source_thread_id=self.target.thread_id, source_born=result['completed_at'],
+                presentation=managed_presentation(self.target.thread_id, model=result.get('model'),
+                                                  effort=self.binding.get('effort')))
             notified = notifier.notify(event).to_dict()
             write_new(path.with_name(path.name.replace('.claim.', '.receipt.')), notified)
         return {key: value for key, value in result.items() if key not in ('response', 'usage')}
+
+    def complete_owned_bootstrap(self, input_id, prompt, result, notifier):
+        """Adopt this process's preclaimed new-UUID bootstrap through canonical FIFO.
+
+        The workspace intent and child identity were durable BEFORE native input,
+        when the vendor had not yet supplied its UUID. This operation records
+        that authenticated IO in the target FIFO; it never invokes a model.
+        """
+        from .agy_workspace_authority import guard, require
+        from .agy_presence import busy
+        from .agy_catalog import exact_uuid
+        exact_uuid(input_id)
+        if (self.binding.get('schema_version') != 3 or self.worker is None
+                or not self._owns_lifetime(self.worker)):
+            raise AgentUnavailable('headless_owned_bootstrap_requires_current_text_worker')
+        with guard(self), FileLock(self.directory / 'admission.lock'):
+            require(self)
+            self._check_paths()
+            self.native.preflight()
+            self.native.check_session(self.target.thread_id)
+            control = safe_path(self.binding['workspace_auto_acceptance']['control'])
+            key = sha(input_id.encode())
+            claim_path = safe_path(control / 'requests' / (key + '.claim.json'))
+            process_path = safe_path(control / 'requests' / (key + '.process.json'))
+            for path in (claim_path, process_path):
+                if not private_path(path) or path.stat().st_nlink != 1:
+                    raise AgentUnavailable('headless_owned_bootstrap_source_untrusted')
+            claim = read_json(claim_path, 8192)
+            child = read_json(process_path, 4096)
+            if (claim.get('request_id') != input_id or claim.get('mode') != 'new-text-only'
+                    or claim.get('generation') != self.target.owner_generation
+                    or claim.get('controller') != self.worker['process']
+                    or claim.get('model') != self.binding['model']
+                    or claim.get('effort') != self.binding['effort']
+                    or claim.get('prompt_sha256') != sha(prompt.encode())
+                    or result.get('conversation_id') != self.target.thread_id
+                    or result.get('model') != self.binding['model']
+                    or result.get('permission_mode') != 'strict'
+                    or result.get('outcome') != 'completed'
+                    or result.get('native_process') != child
+                    or busy(self.target.thread_id) or self._current_child_busy()):
+                raise AgentUnavailable('headless_owned_bootstrap_source_mismatch')
+            if not 0 <= time.time() - claim['at'] < 72 * 3600:
+                raise AgentUnavailable('headless_owned_bootstrap_source_expired')
+            # The source claim is the original external-attempt authority. FIFO
+            # timestamps here describe adoption, without backdating a new claim.
+            if self.queue.has_pending():
+                raise AgentUnavailable('headless_owned_bootstrap_fifo_not_empty')
+            if self.queue.enqueue(input_id, prompt, 'bootstrap') != 'enqueued':
+                raise AgentUnavailable('headless_owned_bootstrap_already_recorded')
+            work = self.queue.take()
+            if work is None or work['input_id'] != input_id:
+                raise AgentUnavailable('headless_owned_bootstrap_fifo_changed')
+            result = dict(result, owned_source=dict(claim_sha256=sha(claim_path.read_bytes()),
+                claimed_at=claim['at'], process_sha256=sha(process_path.read_bytes())))
+            return self._finish_work(work, result, notifier,
+                stdin_sha256=sha(user_message(TEXT_INPUT_PREFIX + prompt)))
 
     def observe_git(self, adapter=None):
         self._check_paths()
@@ -469,6 +646,9 @@ class HeadlessBackend:
             if self.binding.get('tool_tier') is not None:
                 from .agy_workspace import require_native_acceptance
                 require_native_acceptance(self)
+            elif self.binding.get('workspace_auto_acceptance') is not None:
+                from .agy_workspace_authority import require
+                require(self)
             prompt = ('A newly advertised upstream Git tip was observed in your explicitly '
                       'bound workspace. Explain the update status using only this metadata. '
                       'No repository read, fetch, merge or other tool is authorized.\n' +

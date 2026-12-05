@@ -101,6 +101,20 @@ def test_default_provider_checks_use_existing_read_only_conversations_get(backen
     assert module.bind(backend,DEST,'owner',str(uuid.uuid4()))['status']=='bound'
 
 
+@pytest.mark.parametrize('private',[None,False,True])
+def test_private_output_consent_requires_private_provider_destination(backend,provider,private):
+    def api(token,method,payload,timeout):
+        value=provider(token,method,payload,timeout)
+        if method=='conversations.info' and private is not None:
+            value['channel']['is_private']=private
+        return value
+    if private is True:
+        assert module.provider_context(backend.runtime,DEST,api=api,require_private=True)['channel']==DEST
+    else:
+        with pytest.raises(AgentUnavailable,match='private_destination_required'):
+            module.provider_context(backend.runtime,DEST,api=api,require_private=True)
+
+
 def test_unaccepted_coding_tier_cannot_bootstrap_a_route(backend,provider,monkeypatch):
     from codex_watchdog import agy_workspace
     from codex_watchdog.storage import InstructionStore

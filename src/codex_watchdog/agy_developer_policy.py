@@ -14,9 +14,6 @@ from .antigravity_hook import safe_path
 
 CONTEXT = ('AGENTS.md','GEMINI.md','CLAUDE.md','.agents','.gemini','.claude',
            '.vscode/settings.json','.mcp.json','.gitattributes','.gitmodules')
-EXECUTABLE_CONTEXT = frozenset(('.mcp.json','.agents/hooks.json','.agents/settings.json',
-    '.agents/mcp.json','.gemini/settings.json','.gemini/config.json','.gemini/hooks.json',
-    '.gemini/mcp_config.json','.claude/settings.json','.claude/settings.local.json','.claude/mcp.json'))
 PROTECTED_PARTS = frozenset(('.git','.codex-watchdog','.netrc','.git-credentials','.agents','.gemini',
     '.claude','agents.md','gemini.md','claude.md','.gitattributes','.gitmodules','.mcp.json','.vscode'))
 # Native stream-json CommandLine evidence clips commands longer than 512 chars.
@@ -50,11 +47,8 @@ def context_snapshot(workspace):
         safe_path(path)
         relative=path.relative_to(workspace).as_posix()
         if not path.exists():rows.append([relative,'absent']);return
-        # Instructions/passive skill sources can be reviewed. Executable hook,
-        # plugin and MCP configuration needs a different native contract.
-        folded=relative.casefold()
-        if folded in EXECUTABLE_CONTEXT:
-            raise AgentUnavailable('headless_project_executable_customization_unsupported')
+        # Pin project configuration just like instructions. Snapshotting its
+        # content grants no permission to execute hooks, plugins or MCP tools.
         if path.is_dir():
             rows.append([relative,'directory']);entries=[]
             # Bound enumeration before sorting; do not materialize huge trees.

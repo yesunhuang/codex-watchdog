@@ -1,7 +1,11 @@
 # Antigravity headless relay
 
-Version 3.1 adds a separately owned headless relay. The original Windows VS Code
-Antigravity observer introduced in 3.0 remains outbound notification only.
+For current workspace-managed text sessions, start with the
+[canonical CLI lifecycle guide](antigravity-canonical.md). It covers no-manual-
+conversation-UUID launch, existing idle targets, model isolation, exact native
+custody and real Slack reply tickets. The commands below retain the earlier
+inline/project tiers and their separately qualified permissions. The original
+Windows VS Code observer remains outbound notification only.
 
 The opt-in `agy-headless` backend owns a **separate official Antigravity CLI
 conversation**. It accepts authorized Slack replies and newly observed upstream
@@ -137,8 +141,9 @@ Completed results are bounded/redacted and notified once. Optional
 acceptance; those files must never be included in public artifacts.
 
 Native Windows acceptance covers authenticated Slack input and output, Git
-explanations, busy-tip coalescing and competing-writer refusal. macOS/Linux have
-source and package fixtures; real vendor CLI integration on those systems is
-unverified. An eligible official CLI, exact model and reviewed configuration are
+explanations, busy-tip coalescing and competing-writer refusal. The canonical
+controlled text path also has native macOS model/isolation and human Slack
+round-trip qualification; Linux managed CLI execution remains unverified.
+An eligible official CLI, exact model and reviewed configuration are
 required on each host. Package availability alone does not prove CLI eligibility.
 The initial backend does not import Codex session grants or attach to an editor.

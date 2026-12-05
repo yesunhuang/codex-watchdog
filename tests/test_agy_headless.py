@@ -16,9 +16,19 @@ from codex_watchdog.slack_relay import SlackReplyRelay
 from codex_watchdog.storage import InstructionStore
 
 
+@pytest.fixture(autouse=True)
+def synthetic_native_platform_boundary(monkeypatch):
+    # This module uses synthetic native executables/results. Real Darwin
+    # signature/child qualification is exercised in test_agy_macos_owned
+    # and the separately recorded native canonical acceptance.
+    monkeypatch.setattr(module, 'qualify_owned_native', lambda native, **kw: None)
+
+
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     # Real file locks/SQLite, synthetic native/provider execution only.
+    # Imported by route fixtures too; their synthetic native is not signed.
+    monkeypatch.setattr(module, 'qualify_owned_native', lambda native, **kw: None)
     monkeypatch.setattr(module, 'owner_identity', lambda: dict(host='fixture', user='fixture'))
     monkeypatch.setattr(module, 'process_identity', lambda pid: dict(pid=pid, birth='fixture-birth'))
     monkeypatch.setattr(module, 'private_path', lambda path: True)
@@ -64,6 +74,18 @@ def test_idle_tick_does_not_hash_the_cli_or_inspect_native_presence(backend, mon
     monkeypatch.setattr(agy_presence, 'busy', lambda session: pytest.fail('idle native probe'))
     with backend.own_worker():
         assert backend.work_once(SimpleNamespace()) == dict(status='idle')
+
+
+def test_platform_qualification_refuses_before_claim(backend, monkeypatch):
+    def refused(native, **kw):
+        raise AgentUnavailable('headless_macos_google_signature_unverified')
+    backend.queue.enqueue('fresh-platform-check', 'Reply ACK', 'bootstrap')
+    with backend.own_worker():
+        monkeypatch.setattr(module, 'qualify_owned_native', refused)
+        with pytest.raises(AgentUnavailable, match='google_signature'):
+            backend.work_once(SimpleNamespace())
+        assert backend.queue.has_pending()
+        assert not list((backend.directory/'native-attempts').glob('*.claim.json'))
 
 
 def test_forged_live_json_without_lifetime_lock_is_unavailable(backend):
@@ -221,7 +243,7 @@ def test_reuse_saved_multi_provider_slack_portion_without_reconfiguration(backen
     saved = NotificationConfig(slack_bot_token='xoxb-fixture', slack_channel_id='C12345678',
         slack_allowed_user_ids=('U12345678',), slack_reply_mode='poll', interactive_transport='both')
     monkeypatch.setattr(messaging_setup,'prepare_launch',lambda *args,**kwargs:{})
-    monkeypatch.setattr(NotificationConfig,'from_environment',lambda: saved)
+    monkeypatch.setattr(NotificationConfig,'from_environment',lambda environment=None: saved)
     notifier, relay, poller = services(backend)
     assert saved.selected_interactive_transport == 'both'
     assert notifier.config.selected_interactive_transport == 'slack'

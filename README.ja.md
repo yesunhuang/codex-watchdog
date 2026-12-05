@@ -46,9 +46,9 @@ Google 公式 Antigravity VS Code 拡張向けの任意の Windows オブザー�
 外部 wake は未対応です。[ガイド](docs/antigravity-observer.md)を参照してください。
 
 
-任意の CLI バックエンドは、既存の会話を登録して Slack 返信と Git による作業を受け付けます。初期の権限は入力テキストに限定され、Windows プロジェクトの読み書きとテストには明示的なワークスペース権限とネイティブ検証が必要です。[ヘッドレス設定ガイド](docs/antigravity-headless.md)と[機能表](docs/antigravity-parity.md)を参照してください。
+明示的に登録した Antigravity CLI 会話は、ワークスペース、ネイティブ worker、FIFO、Slack ルートと返信チケットを共通のライフサイクルで使用します。制御されたテキスト専用起動は Neon と Carbon に対応し、新しい会話のネイティブ ID は製品が自動取得します。Windows と macOS では実際のユーザー返信が同じ会話に届くことを検証済みです。既存のプロジェクト権限には個別の互換性検証が必要です。[共通 CLI ガイド](docs/antigravity-canonical.md)と[機能表](docs/antigravity-parity.md)を参照してください。
 
-任意の CLI 観測機能は、モデルの選択に依存せず既存の Antigravity 会話を検出します。Carbon と Neon は元の UUID、作業ディレクトリ、所有者を維持します。ネイティブのステータスラインコールバックを設定すると、最新のモデルと推論強度の組だけを保持します。状態が不明でも監視を継続し、許可済みの操作にはネイティブ既定値へのフォールバックを明示します。実行には引き続き現在の権限とネイティブ書き込み所有者の確認が必要です。[モデルに依存しない CLI 観測ガイド](docs/antigravity-model-neutral.md)を参照してください。
+読み取り専用の CLI 観測は活動と設定済みモデルのメタデータを検出します。別の端末でネイティブロックを保持している TUI は、回答の自動取得や実行可能な返信ルートを意味しません。正確な所有者、作業ディレクトリ、権限を先に検証します。[モデルに依存しない観測ガイド](docs/antigravity-model-neutral.md)を参照してください。候補ソース、公開パッケージ、各ホストの実際の導入検証は別々に記録します。[プラットフォームガイド](docs/PLATFORM_SUPPORT.md)も確認してください。
 
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、

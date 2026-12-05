@@ -95,6 +95,29 @@ def build_parser() -> argparse.ArgumentParser:
             passive.add_argument('--poll-seconds', type=float, default=3)
             passive.add_argument('--notify',action='store_true',help='send passive activity notices through saved providers; no replies or execution')
 
+    ext_enable = commands.add_parser('agy-output-enable', help='retired; use agy-workspace-enable-text for canonical managed CLI lifecycle')
+    ext_enable.add_argument('--workspace', type=_path, required=True)
+    ext_enable.add_argument('--channel', required=True)
+    ext_enable.add_argument('--executable', type=_path, required=True)
+    ext_enable.add_argument('--sha256', required=True)
+    ext_enable.add_argument('--configuration-sha256', required=True)
+    ext_enable.add_argument('--snapshot-version', type=int, choices=(1, 2, 3), default=3)
+    ext_enable.add_argument('--authorization-reference', required=True)
+    ext_enable.add_argument('--conversation', action='append', type=_thread_id, default=[])
+    ext_enable.add_argument('--vendor-db', type=_path)
+    commands.add_parser('agy-output-status', help='retired; use agy-workspace-status')
+    commands.add_parser('agy-output-disable', help='retired; use agy-workspace-disable')
+    ext_run = commands.add_parser('agy-output-run', help='retired; use agy-workspace-launch for canonical managed CLI lifecycle')
+    ext_run.add_argument('--request-id', type=_thread_id, required=True)
+    ext_run.add_argument('--model', required=True)
+    ext_run.add_argument('--effort', required=True)
+    ext_run.add_argument('--conversation', type=_thread_id)
+    ext_prompt = ext_run.add_mutually_exclusive_group(required=True)
+    ext_prompt.add_argument('--message')
+    ext_prompt.add_argument('--prompt-file', type=_path)
+    ext_run.add_argument('--timeout', type=int, default=120)
+    ext_run.add_argument('--vendor-db', type=_path)
+
     agy_init = commands.add_parser('agy-headless-init', help='opt in to a NEW separately owned text-only CLI conversation')
     agy_init.add_argument('--workspace', type=_path, required=True)
     agy_init.add_argument('--inline-cwd', type=_path, required=True)
@@ -129,6 +152,39 @@ def build_parser() -> argparse.ArgumentParser:
     auto_enable.add_argument('--workspace-grant',type=_path,required=True)
     auto_enable.add_argument('--channel',required=True)
     auto_enable.add_argument('--authorization-reference',required=True)
+    auto_text=commands.add_parser('agy-workspace-enable-text',help='once-per-workspace canonical text-only managed CLI opt-in')
+    auto_text.add_argument('--workspace',type=_path,required=True)
+    auto_text.add_argument('--channel',required=True)
+    auto_text.add_argument('--executable',type=_path,required=True)
+    auto_text.add_argument('--sha256',required=True)
+    auto_text.add_argument('--configuration-sha256',required=True)
+    auto_text.add_argument('--authorization-reference',required=True)
+    auto_text.add_argument('--vendor-db',type=_path)
+    auto_text.add_argument('--migrate-from-external-runtime',type=_path)
+    auto_launch=commands.add_parser('agy-workspace-launch',help='launch or continue one canonical text-only managed CLI session with real Slack route/ticket')
+    auto_launch.add_argument('--request-id',type=_thread_id,required=True)
+    auto_launch.add_argument('--model',required=True)
+    auto_launch.add_argument('--effort',required=True)
+    auto_launch.add_argument('--conversation',type=_thread_id)
+    auto_prompt=auto_launch.add_mutually_exclusive_group(required=True)
+    auto_prompt.add_argument('--message')
+    auto_prompt.add_argument('--prompt-file',type=_path)
+    auto_launch.add_argument('--timeout',type=int,default=120)
+    auto_launch.add_argument('--vendor-db',type=_path)
+    auto_qualify=commands.add_parser('agy-workspace-qualify-existing',
+        help='in-place migrate one paused enrolled UUID to a pinned existing-native policy profile')
+    auto_qualify.add_argument('--conversation',type=_thread_id)
+    auto_qualify.add_argument('--qualification-file',type=_path)
+    auto_qualify.add_argument('--qualification-sha256')
+    auto_qualify.add_argument('--application-file',type=_path)
+    auto_qualify.add_argument('--application-sha256')
+    auto_qualify.add_argument('--executable',type=_path)
+    auto_qualify.add_argument('--vendor-db',type=_path)
+    auto_qualify.add_argument('--registry',type=_path)
+    auto_qualify.add_argument('--activate-control',action='store_true',
+        help='explicitly unpause an already-migrated schema3 existing-native control')
+    auto_qualify.add_argument('--rollback-transaction',type=_thread_id,
+        help='CAS roll back a paused/interrupted qualification transaction by UUID')
     for name in ('agy-workspace-disable','agy-workspace-status','agy-workspace-run'):
         auto=commands.add_parser(name,help='opt-in workspace discovery; never selects the latest conversation')
         if name=='agy-workspace-run':
@@ -144,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name in ('agy-headless-register', 'agy-headless-list'):
             agy.add_argument('--registry', type=_path)
         if name=='agy-headless-config-status':
-            agy.add_argument('--snapshot-version',type=int,choices=(1,2),default=2)
+            agy.add_argument('--snapshot-version',type=int,choices=(1,2,3),default=2)
         if name == 'agy-headless-list':
             agy.add_argument('--after', default='')
             agy.add_argument('--limit', type=int, default=20)
@@ -419,6 +475,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command.startswith('agy-observe-'):
         from .agy_observer_cli import run
         return run(args)
+    if args.command.startswith('agy-output-'):
+        print(json.dumps(dict(
+            status='refused',
+            reason='headless_output_standalone_retired_use_agy_workspace',
+            migration='use agy-workspace-enable-text and agy-workspace-launch',
+            automatic_retry=False,
+        ), sort_keys=True))
+        return 1
     if args.command.startswith('agy-workspace-'):
         from .agy_workspace_cli import run
         return run(args)

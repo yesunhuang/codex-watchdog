@@ -127,3 +127,73 @@ The observer uses separate additive state. Existing headless bindings, tool
 grants, routes, claims and saved profiles retain their scope. See the
 [capability guide](antigravity-parity.md) and [platform guide](PLATFORM_SUPPORT.md)
 for supported execution and package topologies.
+
+## Single canonical managed Gemini CLI lifecycle (`agy-workspace-*`)
+
+All WatchDog-managed Gemini CLI sessions share ONE canonical lifecycle
+(`agy_workspace_authority` / `agy_enrollment` / `HeadlessBackend` /
+`HeadlessQueue` / `agy_catalog` / `agy_local_route` / `SessionRoutes` /
+`SlackPollingThreadStore` / `EnvironmentNotifier` / `agy_presentation`).
+Standalone public `agy-output-*` CLI commands are retired and fail closed with
+`headless_output_standalone_retired_use_agy_workspace` without deleting
+historical state or sending shadow outbound-only Slack messages.
+
+- **Once-per-workspace text-only opt-in (schema v2 consent; reuses saved Slack auth in place, optional read-only migration with atomic backup from prior prototype):**
+  ```text
+  codex-watchdog --runtime /private/control agy-workspace-enable-text --workspace /private/work --channel C_PRIVATE --executable /approved/agy.exe --sha256 EXE_SHA --configuration-sha256 CFG_SHA --authorization-reference owner-ref [--migrate-from-external-runtime /private/old-output-rt]
+  ```
+- **New ordinary managed session (NO manual `--conversation` UUID, NO manual `include`, NO "latest" selection):**
+  Launches with strict 6-class deny (`read_file`, `write_file`, `read_url`,
+  `execute_url`, `command`, `mcp`), concrete `--model` and `--effort`,
+  `useG1Credits: false`, verifies the authentic native-generated UUID through
+  bounded indexed vendor metadata pages, creates a canonical `schema_version=3`
+  binding + session reservation + `HeadlessQueue` + `SessionRoutes` private
+  channel binding, and emits the initial completed output via
+  `NotificationEvent(relay_target=backend.target)` with a real Slack thread
+  ticket and unified presentation header. Subsequent authorized human Slack
+  replies route through `SlackReplyRelay` -> `AgentDispatcher` ->
+  `HeadlessQueue` -> `backend.work_once` back to the SAME native UUID.
+  ```text
+  codex-watchdog --runtime /private/control agy-workspace-launch --request-id REQUEST_UUID --model gemini-4-neon-high --effort high --message "Your prompt"
+  ```
+- **Existing consented original session (e.g. Carbon High on an approved original workspace):**
+  Enrolls as a `schema_version=3` text-only managed target (zero coding/Git/file
+  tools, no model repin to Neon) and routes turns through the same
+  `SessionRoutes` + `HeadlessQueue` + `HeadlessBackend` lifecycle. If an
+  independent live native writer holds the conversation (`agy_presence.busy`),
+  WatchDog fails closed without hijacking custody and records canonical state
+  `held_native_writer_unsupported`.
+  ```text
+  codex-watchdog --runtime /private/control agy-workspace-launch --request-id REQUEST_UUID --model gemini-4-carbon-high --effort high --conversation EXISTING_UUID --message "Your prompt"
+  ```
+- **Ongoing worker monitoring / disable / status:**
+  `agy-workspace-run`, `agy-workspace-status`, and `agy-workspace-disable`
+  operate identically across schema v1 coding workspaces and schema v2
+  text-only workspaces. Disabling preserves durable claims and stops future
+  launches and Slack reply admission immediately.
+
+### Native P0 Release-Gate Contract (CI Alone Cannot Mark PASS)
+
+Source unit tests and mocked provider checks verify local guards only and
+**cannot** mark the native release gate `PASS`. Release acceptance requires
+independent live verification of every applicable row below:
+
+```json
+{
+  "schema_version": 2,
+  "ci_alone_sufficient": false,
+  "required_native_gates": [
+    "original_b_managed_worker_two_way_slack_verified",
+    "original_carbon_canonical_text_only_two_way_slack_verified",
+    "future_new_session_no_uuid_canonical_ticket_and_human_reply_verified",
+    "same_workspace_second_session_different_model_isolation_verified",
+    "same_request_id_restart_duplicate_suppression_verified",
+    "held_native_writer_fail_closed_unsupported_state_verified"
+  ],
+  "explicit_platform_boundaries": {
+    "windows_canonical_managed_cli": "supported_two_way_with_real_tickets",
+    "mac_canonical_managed_cli": "mac_platform_port_owned_by_mac_codex_c",
+    "held_native_tui_or_original_gui": "unsupported_fail_closed_no_hijack"
+  }
+}
+```

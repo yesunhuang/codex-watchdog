@@ -1,4 +1,5 @@
 import copy
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -119,9 +120,49 @@ def test_context_enumeration_has_an_actual_entry_budget(tmp_path):
     with pytest.raises(AgentUnavailable,match='context_budget'):project.context_snapshot(tmp_path)
 
 
-def test_reviewed_instruction_hash_does_not_enable_executable_hooks(tmp_path):
-    directory=tmp_path/'.agents';directory.mkdir();(directory/'hooks.json').write_text('{}')
-    with pytest.raises(AgentUnavailable,match='executable_customization_unsupported'):project.context_snapshot(tmp_path)
+@pytest.mark.parametrize('relative',['.agents/hooks.json','.agents/mcp_config.json',
+    '.agents/settings.json','.agents/mcp.json','.gemini/settings.json','.gemini/config.json',
+    '.gemini/hooks.json','.gemini/mcp_config.json','.claude/settings.json',
+    '.claude/settings.local.json','.claude/mcp.json','.mcp.json'])
+def test_project_configuration_is_stably_hashed_and_drift_is_detected(tmp_path,relative,monkeypatch):
+    config=tmp_path/relative;config.parent.mkdir(parents=True,exist_ok=True)
+    config.write_text('{"command":"never execute during snapshot"}')
+    monkeypatch.setattr(subprocess,'Popen',lambda *a,**k:pytest.fail('snapshot must only read'))
+    before=project.context_snapshot(tmp_path)
+    assert project.context_snapshot(tmp_path)==before
+    config.write_text('{"command":"changed configuration"}')
+    assert project.context_snapshot(tmp_path)!=before
+
+
+@pytest.mark.parametrize('relative',['.agents/hooks.json','.agents/mcp_config.json'])
+def test_project_configuration_symlink_is_still_refused(tmp_path,relative):
+    from codex_watchdog.antigravity_windows import CallbackRefused
+    config=tmp_path/relative;config.parent.mkdir()
+    outside=tmp_path/'outside.json';outside.write_text('{}')
+    try:config.symlink_to(outside)
+    except OSError as error:
+        if os.name=='nt' and getattr(error,'winerror',None)==1314:
+            pytest.skip('Windows symlink privilege is unavailable (WinError 1314)')
+        raise
+    with pytest.raises(CallbackRefused,match='unsafe_observer_path'):project.context_snapshot(tmp_path)
+
+
+@pytest.mark.parametrize('total',[False,True])
+def test_project_configuration_byte_budgets_are_still_enforced(tmp_path,total):
+    directory=tmp_path/'.agents';directory.mkdir()
+    for index in range(5 if total else 1):
+        (directory/f'{index}.json').write_bytes(b' '*(262144 if total else 262145))
+    with pytest.raises(AgentUnavailable,match='context_budget'):project.context_snapshot(tmp_path)
+
+
+def test_configuration_changed_while_reading_is_still_refused(tmp_path,monkeypatch):
+    config=tmp_path/'.mcp.json';config.write_text('{}');original=Path.open
+    def changing(path,*args,**kwargs):
+        if path==config:
+            with original(config,'wb') as writer:writer.write(b'{"changed":true}')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',changing)
+    with pytest.raises(AgentUnavailable,match='context_changed'):project.context_snapshot(tmp_path)
 
 
 def test_passive_skill_data_is_part_of_the_reviewed_manifest(tmp_path):

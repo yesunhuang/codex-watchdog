@@ -3,7 +3,7 @@ from .agent_dispatch import AgentUnavailable
 from .storage import FileLock
 
 
-def provider_context(runtime,channel,*,api=None):
+def provider_context(runtime,channel,*,api=None,require_private=False):
     from .messaging_setup import prepare_launch
     from .notifications import NotificationConfig,_default_slack_api_post
     from .slack_mapping import valid_slack_channel_id
@@ -27,17 +27,19 @@ def provider_context(runtime,channel,*,api=None):
             or destination.get('id')!=channel or destination.get('is_archived') is not False
             or destination.get('is_member') is not True):
         raise AgentUnavailable('headless_slack_existing_membership_unverified')
+    if require_private and destination.get('is_private') is not True:
+        raise AgentUnavailable('headless_slack_private_destination_required')
     return dict(team_id=auth['team_id'],bot_user_id=auth['user_id'],scope=config.slack_channel_id,
         channel=channel,human_ids=list(config.slack_allowed_user_ids))
 
 
-def bind(backend,channel,instruction_reference,request_id,*,api=None,expected_provider=None):
+def bind(backend,channel,instruction_reference,request_id,*,api=None,expected_provider=None,require_private=False):
     from .agy_workspace import require_native_acceptance
     from .slack_poll import SlackPollingThreadStore
     from .session_routes import SessionRoutes
     backend._check_paths();backend.native.preflight()
     if backend.binding.get('tool_tier') is not None:require_native_acceptance(backend)
-    context=provider_context(backend.runtime,channel,api=api)
+    context=provider_context(backend.runtime,channel,api=api,require_private=require_private)
     if expected_provider is not None and context!=expected_provider:
         raise AgentUnavailable('headless_slack_workspace_authorized_provider_changed')
     with FileLock(backend.directory/'worker.lock'),FileLock(backend.directory/'admission.lock'):

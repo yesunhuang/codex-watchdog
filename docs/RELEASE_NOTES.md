@@ -1,36 +1,29 @@
-# Codex WatchDog 3.4.0
+# Codex WatchDog 3.4.1 candidate
 
-Optional CLI observation discovers existing Antigravity conversations independently
-of model choice. Carbon and Neon sessions retain their native UUID, workspace,
-owner and route. Observation reads bounded activity metadata and starts no model.
+Opted-in Antigravity CLI text sessions now use one canonical workspace consent,
+native owner, session catalog, FIFO, Slack route/ticket and completed-result
+pipeline. Controlled new sessions obtain their native UUID without manual
+conversation enrollment. Windows and macOS have real Neon/Carbon output and
+human same-UUID reply qualification, including same-workspace model isolation.
 
-An explicitly configured native statusline callback records one latest model and
-effort pair. New selections replace that row; restarts retain it. Exact catalog
-mapping converts native display labels into machine IDs. Missing, partial, stale
-or unreadable state leaves observation available and uses a marked native-default
-fallback for otherwise permitted actions. The receipt warns that the default may
-differ from the last human selection. Corrupt-state warnings remain deduplicated
-across observer restarts. Versioned migration retains a verified rollback snapshot.
+The output-only prototype commands are retired as a separate relay mode.
+Explicit compatible consent migration retains its old state and backup; it does
+not replay previous output or import another session's permissions. Stable
+project Hook/MCP files participate in bounded content snapshots instead of
+failing merely because they exist. Native startup and existing tool authority
+still require their own qualification.
 
-When the vendor's default stream omits the actual model ID, WatchDog keeps that
-attempt uncertain with `native_actual_model_unavailable`, retains its hashes and
-does not retry it. Passive observation and independent work continue.
+This candidate preserves previous profiles, secure credential stores, exact
+routes/grants, one-shot four-parent/72-hour tickets and terminal uncertain
+claims. The planned upgrade predecessor is public3.4.0. All affected frozen
+platform artifacts, embedded Windows icon, native host upgrades/rollback and
+privacy gates must pass before publication or deployment.
 
-Existing permission grants, one-shot tickets, native writer ownership and
-terminal uncertain claims remain in force. Current model metadata does not
-restore unknown tool permissions or establish generic exact-session managed
-return. The existing qualified Windows managed backend retains its stated scope.
+Arbitrary already-held terminal output capture is not established. Existing
+native policies require a compatible qualified adapter; an executable pin or
+root mismatch is not bypassed. The legacy original VS Code observer remains
+observation-only. Linux managed CLI execution and generic reboot/logoff/pre-login
+persistence are not inferred from source tests or package availability.
 
-Upgrade from public 3.3.0 preserves compatible profiles, provider settings, secure
-credentials, routes and terminal claims. All four assets use one source revision;
-package receipts accompany the release. The Windows executable embeds the approved
-application icon.
-
-GUI integration is outside this release's new work. macOS retains login-time
-authenticated service support. Reboot/logoff/pre-login persistence is unverified;
-Spark's separate reboot-before-login feature is not claimed. macOS remains an
-Apple Silicon preview; Linux x64 retains glibc 2.28 compatibility.
-
-See the [model-neutral CLI guide](antigravity-model-neutral.md) and the
-[capability/setup guide](antigravity-parity.md) for opt-in configuration and
-supported execution boundaries.
+See the [canonical CLI guide](antigravity-canonical.md),
+[capability matrix](antigravity-parity.md) and [platform guide](PLATFORM_SUPPORT.md).

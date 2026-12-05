@@ -210,20 +210,43 @@ def test_result_notification_is_not_resent_when_display_data_changes(backend):
     assert receiver.thread_store.lookup_thread(DEST,stamp(90)).target==backend.target
 
 
-def test_activation_producer_does_not_label_a_proposed_future_checkout(backend):
+def test_activation_producer_does_not_label_a_proposed_future_checkout(backend, monkeypatch):
     from codex_watchdog.session_lifecycle import SessionLifecycle
+    # The native developer AppContainer cannot CreateHardLink, which the real
+    # fresh notification journal requires. Keep the full path mandatory on a
+    # capable filesystem/token; do not replace its no-clobber publication.
+    probe=backend.runtime/'hardlink-capability-source'
+    alias=backend.runtime/'hardlink-capability-target'
+    probe.write_bytes(b'fixture capability check')
+    try:
+        os.link(probe,alias)
+    except PermissionError as error:
+        if os.name != 'nt' or error.winerror != 5:
+            raise
+        pytest.skip('Windows token denies hard-link creation required by real fresh notification state')
+    finally:
+        if alias.exists():alias.unlink()
+        probe.unlink()
     receiver,_=bind(backend);posts=[]
+    now=__import__('time').time()
     send=notifier(backend,receiver.thread_store,
-        slack_api_post=lambda token,method,payload,timeout: posts.append(payload) or dict(ok=True,channel=DEST,ts=stamp(91)))
+        slack_api_post=lambda token,method,payload,timeout: posts.append(payload) or dict(ok=True,channel=DEST,ts=stamp(91)),
+        clock=lambda:now)
+    # Surface a refused fixture send's exact cause without weakening the real
+    # claim/provider path or reducing the assertion to a mocked render call.
+    monkeypatch.setattr(send, '_error_digest', lambda code,error:
+        pytest.fail(f'{code}: {type(error).__name__}: {error}'))
     # A producer's proposed repo root is not verified managed-repository identity.
     workspace=SimpleNamespace(workspace_id=backend.target.workspace_id,
         session_id=backend.target.thread_id,repo_root=Path('/proposed/FutureCanonicalRepo'),
         relay_target=backend.target,execution_locality='process_local')
-    now=__import__('time').time()
     # This presentation test does not compare Windows' different wall-clock
     # resolutions. Use the lifecycle's supported injected clock consistently.
     lifecycle=SessionLifecycle(backend.runtime,send,clock=lambda:now)
-    lifecycle.observe(workspace,dict(exact=True,genuine_at=now,turn_active=False,queue_active=False),verified_owner=True)
+    result=lifecycle.observe(workspace,dict(exact=True,genuine_at=now,turn_active=False,queue_active=False),verified_owner=True)
+    assert not result.get('hello_error'), result
+    assert len(result['notifications']) == 1, result
+    assert result['notifications'][0]['status'] == 'sent', result
     assert len(posts)==1 and posts[0]['channel']==DEST
     assert 'Workspace: workspace' in posts[0]['text'] and 'FutureCanonicalRepo' not in posts[0]['text']
     assert 'Antigravity CLI monitoring active' in posts[0]['text']

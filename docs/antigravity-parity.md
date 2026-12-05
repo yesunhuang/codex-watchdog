@@ -1,60 +1,38 @@
 # Codex and Antigravity CLI capability parity
 
-The official `agy` CLI is the primary Google-agent entrypoint. The goal is the
-same WatchDog collaboration behavior with a different native backend. Existing
-Google VS Code observer installations remain optional legacy outbound observers;
-no plugin or historical conversation is removed or merged.
+The official `agy` CLI uses the existing canonical native worker, catalog, FIFO,
+SessionRoutes, reply tickets and notifier. The 3.4.1 candidate has real controlled
+Neon/Carbon results and same-UUID human Slack round trips on Windows and macOS.
+See the [canonical setup guide](antigravity-canonical.md). Package, installed-host
+and existing-project policy acceptance remain separate from source qualification.
 
-Release 3.3.0 includes opt-in Windows CLI stream enrollment, scoped project
-coding and automatic discovery within a trusted workspace. Existing permission
-grants require matching native acceptance; an observed model never creates a
-tool grant or changes native writer ownership.
+| Contract | Current CLI capability | Boundary |
+| --- | --- | --- |
+| New controlled CLI conversation | Product launch obtains the native UUID automatically; canonical binding/generation and current native owner | Caller supplies a fresh input request ID, not a conversation UUID |
+| Existing idle conversation | Exact UUID, indexed root, executable/configuration, owner and policy must qualify | A held TUI or mismatched worktree blocks native input; no database rewrite |
+| Native completion and human Slack reply | Windows/macOS native results, actual private bot IDs, real human admission and same-UUID completion verified | Admission ACK is not completion; a returned result has a new ticket for the same target |
+| Multiple models and sessions | Concrete eligible Neon/Carbon model and effort; distinct same-workspace targets | No guessed alias, copied authority or silent fallback |
+| Existing project permissions | Explicitly qualified Windows project tier retained | Prior native Git/tool authority requires a compatible qualified adapter; never silently replace it with no-tools |
+| Hook/MCP project configuration | Stable bounded file hashes participate in the workspace snapshot | Presence is not execution authority; existing startup and tool policy need native review |
+| Passive model-neutral observation | Bounded metadata discovery and configured latest-selection state | Metadata is not answer text or executable reply authority |
+| Durable delivery and FIFO | Pre-effect claims, bounded current-tip coalescing and exact native custody | Uncertain effects are not replayed; independent eligible work continues |
+| Ticket lifetime | Last four valid parents per provider/session, one-shot closure, 72-hour expiry | Closed parents are not polled or reopened for duplicate feedback |
+| Detached operation | Use the normal current-user OS supervisor and verify actual worker/resource ownership | No generic reboot, logoff or pre-login guarantee |
+| Original Antigravity VS Code extension | Optional Windows observation/notification | No original-GUI reply or native attach claim |
+| Other message providers | Existing Codex integrations retain their scopes | Canonical Gemini execution services currently use Slack; do not infer other-provider parity |
+| Linux managed native execution | Shared source/package coverage | Real CLI managed execution acceptance remains separate |
 
-The 3.4 CLI observer adds model-neutral activity discovery and latest-only
-model/effort metadata on Windows, macOS and Linux. Explicit native statusline
-configuration supplies authenticated selection updates through a pinned catalog.
-Missing state keeps observation available and marks native-default fallback for
-otherwise permitted actions. Generic restoration of unknown native tool policy
-and safe automatic return to an original writer remain unsupported. See the
-[model-neutral guide](antigravity-model-neutral.md).
-
-The comparison below retains the original 3.1 inline tier as its baseline;
-additional Windows execution capabilities preserve their explicit opt-in scope.
-
-| Contract | Existing Codex route | Released `agy-headless` 3.1.0 | Current CLI source increment / remaining gap |
-| --- | --- | --- | --- |
-| Exact new conversation identity | Implemented + native verified | Implemented + native Windows verified, full UUID and generation | Preserved; never use latest-session fallback |
-| Enroll an existing ordinary interactive conversation | Implemented + native verified for supported Codex ownership | Missing | Implemented + native Windows verified for one existing disposable-project CLI UUID: exact cwd, OS user, held native presence, no bootstrap/model call, idempotent same generation and queue |
-| Read-only exact session status | Implemented + native verified | Basic binding/status | Implemented + native Windows metadata verified: workspace identities, indexed vendor UUID/cwd/cursor, current held worker, pinned model, Git route and bounded active Slack mappings |
-| Multiple project session discovery | Implemented + native verified | Explicit isolated runtimes | Source-only / fixture: explicit registry, indexed cursor pagination, invalid target isolation; no whole-home/history scan |
-| Restore exact UUID after worker disappearance | Implemented + native verified | Durable binding and terminal attempted inputs | Existing mapping retained; source adds stable directory identity for new bindings. Native restarted disposable worker retains the same vendor UUID; no old attempt replay |
-| Native terminal use and return | Implemented + native verified on supported paths | Missing | Implemented + native Windows verified for both disposable headless-created and existing standalone UUIDs: original history, tracked normal exit0 and safe return. The existing-project test does not establish coding completion |
-| Native Stop/output/continuation | Native hooks, exact correlated Stop and continuation | Native stream result + user/response step correlation | CLI result is not a Codex Stop callback. Full shared output/continuation behavior still needs native acceptance |
-| Git wake to explain tip metadata | Implemented + native verified | Implemented + native Windows verified | Preserved current-tip coalescing and terminal claims |
-| Git wake to read/edit project and run a test | Implemented + native verified | Missing: tools denied; empty native cwd | Implemented + native Windows verified on an existing disposable-project UUID: new upstream event, live README/code reads, scoped edit, guarded test and once-only mapped Slack result. No WatchDog Git writes or automatic upstream checkout |
-| Slack human reply | Implemented + native verified | Implemented + native Windows verified | Real allowlisted human read/edit/test completed in the same enrolled Windows session; once-only result independently read back |
-| Slack authorized bot instruction | Implemented + native verified for exact grants | Shared checks/source coverage; no blanket imported Codex grant | Real owner-created exact-session grant and one authenticated peer-bot request completed read/edit/test; result independently read back. A new UUID inherits no bot grants |
-| Feishu/Lark replies | Implemented + native verified in accepted Codex topologies | Missing in headless worker services | Deferred by owner; outside this round's acceptance |
-| OneBot/QQ replies | Existing opt-in transport | Missing in headless worker services | Deferred by owner; outside this round's acceptance |
-| SMTP outbound | Existing notification adapter | Existing generic SMTP fallback is retained by the Slack selector | New headless adaptation/acceptance deferred by owner; SMTP is outbound |
-| Sender roles, provider ACLs and grants | Shared exact target enforcement | Shared Slack enforcement; agent kind/generation explicit | Preserve existing checks. Codex grants are not blanket Google tool permission |
-| Last four / 72-hour tickets, one-shot closure | Implemented + native verified | Shared paths + native Windows Slack receipts | Preserved; closed/expired tickets remain untracked |
-| Dormant Hello and explicit activation | Implemented + native verified | Shared lifecycle, explicit activation | Native Windows coding target Hello delivered to its own mapped Slack thread; restart preserves the existing Hello claim |
-| Same-session multiperson coordination | Allowlisted/exact granted actors, one native writer | Shared Slack actor checks and native FIFO | Native coding-tier multiperson E2E missing; grants must remain exact |
-| Model selection | Provider-specific supported configuration | Exact pinned Neon High, strict text policy | Configurable eligible-model selection beyond this pin is missing; no implicit alias/fallback |
-| Background custody and queued input | Supported native owners and queues | Separate current-user worker; bounded FIFO | Native Windows existing-TUI custody and return; source/fixtures cover shared session reservation, held worker resources, queued handoff, crash-left refusal and forward-only cursor. Legacy unregistered workers require upgrade/custody qualification |
-| Tool approvals and sandbox | Codex native permissions | Inapplicable to the deliberately tool-denied tier | Native Windows v2: AppContainer and guarded test; outside-file/private-dummy-read/destructive/unlisted-approval/inherited-command denials. Own-bot Slack feedback rejected without native admission. Windows read-visibility limits apply below |
-| Windows vendor operation | Native verified | Native verified for text-only Slack/Git | Existing-project enrollment/return and scoped Git/human/bot code actions verified; general onboarding and release gates remain incomplete |
-| macOS/Linux vendor operation | Supported Codex evidence varies by topology | Source/package fixtures only | Real `agy` native integration unverified; no vendor parity claim from Python CI |
-| Upgrade and current/future work preservation | Required accepted release gates | Actual predecessor-profile/package gates retained | New source is unreleased; full CI/packages/upgrades/native gates must pass before a new version |
+The detailed Windows project and native-return commands below retain their own
+explicit grants and acceptance. They do not authorize another project or revive
+an uncertain historical effect.
 
 ## Source session and handoff commands
 
-### Later project-developer increment (unreleased 3.3 source)
+### Qualified Windows project-developer tier
 
-The separately staged 3.3 increment adds reviewed policy version3 and an initial
-acceptance command. It is not included in the verified 3.2 candidate artifacts.
-Existing released monitors and 3.2 source/package acceptance stay independent.
+Reviewed policy version3 and initial native acceptance govern the Windows
+project-developer tier. Existing bindings and their exact scope remain separate
+from canonical text-only workspace consent.
 
 | Session setup capability | Status and proof | Remaining gate |
 | --- | --- | --- |
@@ -63,7 +41,8 @@ Existing released monitors and 3.2 source/package acceptance stay independent.
 | Workspace opt-in automatic discovery | Implemented in draft3.3. Real Windows official-CLI stream E2E discovered two separately started UUIDs without enrollment commands, waited for normal writer exit, performed fresh identity handshakes, and delivered distinct mapped Hellos. Restart preserved exact generations/parents; opt-out blocked authority and stopped test workers normally | New workspace tool boundaries need one native qualification and explicit consent. Per-session identity is proved anew; qualification tests are not falsely attributed to new sessions. Native interactive TUI reopening, other OS/vendor versions, new bot grants and final release/package gates remain separate |
 
 Version3 pins a bounded reviewed instruction/skill manifest without deleting
-`.agents`. Executable hook/MCP JSON configurations remain unsupported. File
+`.agents`. Hook/MCP files are hashed; their native execution still requires
+compatible explicit authorization and qualification. File
 writes name the explicit assignment paths. A pinned Git executable gets only
 literal, generated status/diff/fetch/fast-forward/stage/commit/non-force-push
 commands, scoped to reviewed files, author, message and the approved origin on

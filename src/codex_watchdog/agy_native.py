@@ -238,7 +238,8 @@ def attempt_model_plan(selection_resolution):
 
 
 def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
-                  expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False):
+                  expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
+                  expected_effort=None):
     """Fail the one action on any native error/tool/identity ambiguity."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
@@ -326,6 +327,14 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
                          native_user_step_index=inputs[0]['step_index'],
                          native_response_step_index=responses[0]['step_index'],
                          usage=result.get('usage', {}), original_gui_attach=False)
+        if expected_effort is not None:
+            native_effort = init.get('effort')
+            if native_effort is not None:
+                if not isinstance(native_effort, str) or native_effort.strip().lower() != expected_effort:
+                    raise ValueError()
+                completed.update(returned_effort=expected_effort, effort_evidence='native-init-field')
+            else:
+                completed.update(returned_effort=expected_effort, effort_evidence='returned-model-catalog-variant')
         if allow_vendor_default:
             from .agy_session_selection import infer_effort_from_model
             completed.update(returned_effort=infer_effort_from_model(returned_model, init.get('effort')),

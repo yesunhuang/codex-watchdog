@@ -45,9 +45,9 @@ Antigravity VS Code 扩展的可选 Windows 观察器，
 详见[观察器指南](docs/antigravity-observer.md)。
 
 
-可选的 CLI 后端可接入已有会话，处理 Slack 回复与 Git 触发的任务。基础权限仅接收输入文本；Windows 项目的读写与测试须明确授权工作目录并完成原生验收。详见[无界面设置指南](docs/antigravity-headless.md)和[能力矩阵](docs/antigravity-parity.md)。
+选择接入的 Antigravity CLI 会话统一使用工作区、原生 worker、FIFO 和 Slack 路由/回复票据这一套生命周期。受控的纯文本启动支持 Neon 和 Carbon，新会话的原生会话 ID 由产品自动取得；Windows 和 macOS 已验证真实用户回复进入同一会话。已有项目工具权限须单独完成兼容性验收。详见[统一 CLI 指南](docs/antigravity-canonical.md)和[能力矩阵](docs/antigravity-parity.md)。
 
-可选的 CLI 观察功能不依赖模型选择，可发现已有的 Antigravity 会话。Carbon 和 Neon 均保留原生 UUID、工作目录与所有者。配置原生状态栏回调后，WatchDog 仅保存最新一组模型与推理强度。状态缺失时继续监控，并为已获授权的操作明确标注原生默认值回退；执行仍须满足当前权限和原生写入者所有权检查。参见 [CLI 模型无关观察指南](docs/antigravity-model-neutral.md)。
+只读 CLI 观察器发现活动和已配置的模型元数据。任意终端中仍持有原生锁的 TUI 不等于可自动捕获回答或可执行的回复路由；必须先验证准确的原生所有者、工作目录与权限。参见[模型无关观察指南](docs/antigravity-model-neutral.md)。候选源码、发布包与实际主机安装验收分别记录，详见[平台指南](docs/PLATFORM_SUPPORT.md)。
 
 核心思想很简单：成熟工具已经把各自擅长的事情做得很好。GitHub 适合保存持久协作状态与
 审计历史；Slack、飞书/Lark 和 QQ 适合做人机通信；SSH 适合连接远程机器；VS Code 已经是

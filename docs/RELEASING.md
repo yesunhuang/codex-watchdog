@@ -41,14 +41,16 @@ the default macOS system CA, without source Python or certificate overrides.
 No Slack credential or message is involved. Both native POSIX package workflows
 also exercise manual thread rebind migration through the actual executable,
 including backup preservation, first/subsequent Stop processing once each,
-and unchanged Git state. The Windows v0.2.6 gate upgrades the actual public
-v0.2.5 executable's profile/runtime to the candidate.
+and unchanged Git state. The Windows upgrade gate uses the immediately previous
+published executable to create the profile/runtime that the candidate must reuse.
 
-Only the final publish job has repository write permission. It combines the
+Only the final assembly job has repository write permission. It combines the
 tested artifacts, checks all four ZIP hashes and the Linux manifest/receipt
-version, architecture, and exact source commit, uploads a draft release, and publishes
-that draft after successful asset upload. The release targets the exact tested
-commit. Existing tags/releases are refused; they are never overwritten.
+version, architecture, and exact source commit, and retains the verified assets
+for independent review. On `main` it creates a **draft** release targeting the
+exact tested commit. Review the actual artifacts and required native acceptance
+before publishing that draft. A successful workflow does not establish host
+deployment. Existing tags/releases are refused; they are never overwritten.
 
 If a build or test fails before release creation, fix the cause on `main` and
 run this workflow manually to retry the still-unreleased version. If a draft or

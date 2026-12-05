@@ -47,9 +47,9 @@ replies, approvals and idle external wake remain unavailable; see the
 [observer guide](docs/antigravity-observer.md).
 
 
-An opt-in CLI backend can enroll an existing conversation for Slack replies and Git-triggered work. Its initial tier accepts inline text; advanced Windows project work requires an explicit workspace grant and native acceptance. See the [headless setup guide](docs/antigravity-headless.md) and [capability matrix](docs/antigravity-parity.md).
+Opted-in Antigravity CLI sessions use one canonical workspace, native-worker, FIFO and Slack route/ticket lifecycle. Controlled text-only launches support Neon and Carbon; a new product-launched session receives its native conversation ID automatically. Genuine same-session human replies have been verified on Windows and macOS. Existing project tool policies require their own compatible qualification. See the [canonical CLI guide](docs/antigravity-canonical.md) and [capability matrix](docs/antigravity-parity.md).
 
-Optional CLI observation discovers existing Antigravity conversations independently of model choice. Carbon and Neon keep their native UUID, workspace and owner. Where native statusline callbacks are configured, WatchDog retains one latest model/effort pair. Missing state leaves monitoring available and marks native-default fallback for otherwise permitted actions; current permissions and native writer ownership still gate execution. See the [model-neutral CLI guide](docs/antigravity-model-neutral.md).
+Read-only CLI observation discovers activity and configured model metadata. An arbitrary terminal's already-held TUI is not transparent answer capture or an executable reply route: its exact native owner, workspace and permissions must qualify first. See the [model-neutral observation guide](docs/antigravity-model-neutral.md). Candidate source, packaged release and installed host acceptance are separate; consult the [platform guide](docs/PLATFORM_SUPPORT.md).
 
 The core idea is simple: mature tools already solve their own jobs well. GitHub is
 good at durable collaborative state and audit history. Slack, Feishu/Lark, and QQ

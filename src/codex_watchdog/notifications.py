@@ -410,6 +410,7 @@ class NotificationEvent:
     source_born: Optional[float] = None
     source_thread_id: Optional[str] = None
     source_observer: bool = False
+    presentation: Optional[Any] = None
 
     def __post_init__(self) -> None:
         if (self.relay_target is not None and
@@ -444,6 +445,23 @@ class NotificationEvent:
             or any(value not in ("slack", "lark", "onebot") for value in self.provider_filter)
         ):
             raise ValueError("notification provider filter is reserved for activation Hello")
+        if self.presentation is not None:
+            from .agy_presentation import GeminiPresentation
+            if not isinstance(self.presentation, GeminiPresentation) or self.source_observer:
+                raise ValueError("notification presentation descriptor is invalid")
+            if self.presentation.agent_kind == "agy-headless":
+                if (
+                    self.relay_target is None
+                    or self.relay_target.agent_kind != "agy-headless"
+                    or self.relay_target.thread_id != self.presentation.conversation_id
+                ):
+                    raise ValueError("notification presentation does not match managed relay target")
+            elif self.presentation.agent_kind == "agy-external-output":
+                if (
+                    self.relay_target is not None
+                    or self.source_thread_id != self.presentation.conversation_id
+                ):
+                    raise ValueError("notification external presentation cannot carry a managed relay target")
 
     def dedupe_key(self) -> str:
         stable = json.dumps(
@@ -1127,21 +1145,81 @@ class EnvironmentNotifier:
                 bound_channel = routes.destination(relay_target)
             target_channel = bound_channel or self.config.slack_channel_id
             if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless':
-                from .agy_presentation import identity_header
-                header = identity_header(self.runtime, event.relay_target,
-                    mapped=bool(bound_channel and relay_target is not None))
-                relay_text = f"{event.subject.strip()}\n{header}\n{event.message}"
-                if relay_target is not None:
-                    relay_text += ("\n\n_Reply in this Slack thread to send text to this exact "
-                                   "existing Antigravity headless conversation._")
+                from .agy_presentation import format_gemini_slack_text, identity_header
+                pres = event.presentation
+                header = identity_header(
+                    self.runtime,
+                    event.relay_target,
+                    mapped=bool(bound_channel and relay_target is not None),
+                    model=pres.model if pres is not None else None,
+                    effort=pres.effort if pres is not None else None,
+                )
+                relay_text = format_gemini_slack_text(
+                    event.subject,
+                    header,
+                    event.message,
+                    reply_routed=relay_target is not None,
+                    show_outbound_notice=False,
+                )
+            elif (
+                event.relay_target is None
+                and event.presentation is not None
+                and event.presentation.agent_kind == 'agy-external-output'
+            ):
+                from .agy_presentation import external_identity_header, format_gemini_slack_text
+                pres = event.presentation
+                header = external_identity_header(
+                    self.runtime,
+                    event.workspace_id,
+                    pres.conversation_id,
+                    model=pres.model,
+                    effort=pres.effort,
+                    expected_channel=target_channel,
+                    mapped=True,
+                )
+                relay_text = format_gemini_slack_text(
+                    event.subject,
+                    header,
+                    event.message,
+                    reply_routed=False,
+                    show_outbound_notice=True,
+                )
             payload = {"channel": target_channel, "text": relay_text,
                        "unfurl_links": False, "unfurl_media": False}
         else:
             relay_target = None
             target_channel = None
             if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless':
-                from .agy_presentation import identity_header
-                text = f"{event.subject.strip()}\n{identity_header(self.runtime, event.relay_target)}\n{event.message}"
+                from .agy_presentation import format_gemini_slack_text, identity_header
+                pres = event.presentation
+                header = identity_header(
+                    self.runtime,
+                    event.relay_target,
+                    model=pres.model if pres is not None else None,
+                    effort=pres.effort if pres is not None else None,
+                )
+                text = format_gemini_slack_text(
+                    event.subject, header, event.message, reply_routed=False, show_outbound_notice=False
+                )
+            elif (
+                event.relay_target is None
+                and event.presentation is not None
+                and event.presentation.agent_kind == 'agy-external-output'
+            ):
+                from .agy_presentation import external_identity_header, format_gemini_slack_text
+                pres = event.presentation
+                header = external_identity_header(
+                    self.runtime,
+                    event.workspace_id,
+                    pres.conversation_id,
+                    model=pres.model,
+                    effort=pres.effort,
+                    expected_channel=None,
+                    mapped=False,
+                )
+                text = format_gemini_slack_text(
+                    event.subject, header, event.message, reply_routed=False, show_outbound_notice=True
+                )
             payload = {"text": text}
         from .notification_context import identity_hash
         identity = dict(target_sha256=identity_hash(dict(provider="slack", channel=target_channel,

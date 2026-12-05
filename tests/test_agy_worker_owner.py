@@ -1,5 +1,6 @@
 """Actual lifetime-holder association, with native/provider effects stubbed."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 import uuid
@@ -16,13 +17,18 @@ from codex_watchdog.storage import InstructionStore
 def test_unrelated_lifetime_holder_cannot_authorize_an_advertised_live_pid(backend, monkeypatch):
     # C594's real Darwin counterexample, also exercised with Windows byte locks.
     monkeypatch.setattr(module, 'process_identity', process_identity)
-    code = ('import sys; from pathlib import Path; '
+    # The guarded driver loads source through sys.path rather than an install.
+    # Give the actual child that same source root explicitly; it still takes
+    # the real OS lock and inherits the parent's native containment.
+    source_root = str(Path(module.__file__).resolve().parents[1])
+    code = ('import sys; sys.path.insert(0,' + repr(source_root) + '); from pathlib import Path; '
             'from codex_watchdog.storage import FileLock; '
             'lock=FileLock(Path(sys.argv[1])); lock.__enter__(); '
             'print("held",flush=True); sys.stdin.buffer.read(1); '
             'lock.__exit__(None,None,None)')
     child = subprocess.Popen([sys.executable, '-c', code, str(backend.directory/'worker.lock')],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     try:
         assert child.stdout.readline().rstrip(b'\r\n') == b'held'
         advertised = process_identity(os.getpid())

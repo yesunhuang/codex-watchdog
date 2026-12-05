@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,6 +63,20 @@ def append_turn(path,binding,reader,transcript,index=0):
     return pending,done
 
 
+def require_fresh_journal_capability(runtime):
+    # The real no-clobber journal needs hard links. Keep the complete test on
+    # capable tokens; do not replace its publication primitive inside AppContainer.
+    probe=runtime/'hardlink-capability-source';alias=runtime/'hardlink-capability-target'
+    probe.write_bytes(b'fixture capability check')
+    try:os.link(probe,alias)
+    except PermissionError as error:
+        if os.name!='nt' or getattr(error,'winerror',None)!=5:raise
+        pytest.skip('Windows token denies hard-link creation required by real fresh notification state')
+    finally:
+        if alias.exists():alias.unlink()
+        probe.unlink()
+
+
 def test_integrated_current_span_durable_ring_and_no_codex_ticket(configured):
     path,binding,reader,transcript=configured
     pending,done=append_turn(path,binding,reader,transcript)
@@ -112,12 +127,14 @@ def test_private_acl_and_modified_hook_are_refused(configured):
 
 def test_notification_source_has_no_reply_target_and_claims_once_after_restart(configured):
     path,binding,reader,transcript=configured
+    require_fresh_journal_capability(Path(binding['runtime']))
     append_turn(path,binding,reader,transcript)
     sent=[]
     config=NotificationConfig(windows_message_enabled=True,windows_message_target='unit-test-target')
     runtime=Path(binding['runtime'])
     for _ in range(2):
-        notifier=EnvironmentNotifier(runtime,config,message_runner=lambda argv,timeout:sent.append(argv) or 0)
+        notifier=EnvironmentNotifier(runtime,config,message_runner=lambda argv,timeout:sent.append(argv) or 0,
+            clock=lambda:1796180402)
         result=hook.notify_once(path,reader=reader,notifier=notifier,private=lambda p:True,now=1796180402)
         assert result['reply_enabled'] is False
     assert len(sent)==1
@@ -126,6 +143,7 @@ def test_notification_source_has_no_reply_target_and_claims_once_after_restart(c
 
 def test_uncertain_old_notification_does_not_replay_or_block_later_completion(configured):
     path,binding,reader,transcript=configured
+    require_fresh_journal_capability(Path(binding['runtime']))
     append_turn(path,binding,reader,transcript)
     attempts=[]
     config=NotificationConfig(windows_message_enabled=True,windows_message_target='unit-test-target')
@@ -135,7 +153,7 @@ def test_uncertain_old_notification_does_not_replay_or_block_later_completion(co
         return 0
     def run():
         return hook.notify_once(path,reader=reader,
-            notifier=EnvironmentNotifier(Path(binding['runtime']),config,message_runner=sender),
+            notifier=EnvironmentNotifier(Path(binding['runtime']),config,message_runner=sender,clock=lambda:1796180402),
             private=lambda p:True,now=1796180402)
     run();assert len(attempts)==1
     append_turn(path,binding,reader,transcript,index=2)

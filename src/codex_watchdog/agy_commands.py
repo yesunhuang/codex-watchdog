@@ -21,19 +21,23 @@ def services(backend):
     if backend.binding.get('tool_tier') is not None:
         from .agy_workspace import require_native_acceptance
         require_native_acceptance(backend)  # No listener, Hello or ticket for an unaccepted tier.
+    elif backend.binding.get('workspace_auto_acceptance') is not None:
+        from .agy_workspace_authority import require
+        require(backend)
     from .messaging_setup import prepare_launch
     from .notifications import EnvironmentNotifier, NotificationConfig
     from .remote_ssh import RemoteSshAdapter
     from .slack_poll import SlackReplyPoller
     from .slack_relay import SlackReplyRelay
-    os.environ.update(prepare_launch(backend.runtime, allow_auto=False,
-                                   output=lambda text: print(text, file=sys.stderr)))
-    config = NotificationConfig.from_environment()
+    environment = prepare_launch(backend.runtime, allow_auto=False,
+                                 output=lambda text: print(text, file=sys.stderr))
+    config = NotificationConfig.from_environment(environment)
     if backend.binding.get('workspace_auto_acceptance') is not None:
         from .agy_workspace_authority import consent
         from .agy_local_route import provider_context
         value=consent(Path(backend.binding['workspace_auto_acceptance']['control']))
-        if provider_context(backend.runtime,value['provider']['channel'])!=value['provider']:
+        if provider_context(backend.runtime,value['provider']['channel'],
+                require_private=value.get('schema_version') in (2,3))!=value['provider']:
             raise AgentUnavailable('headless_slack_workspace_authorized_provider_changed')
     if (not config.slack_relay_configured or config.slack_reply_mode != 'poll'
             or 'slack' not in config.interactive_providers):
