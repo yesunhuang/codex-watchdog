@@ -45,14 +45,10 @@ Google 公式 Antigravity VS Code 拡張向けの任意の Windows オブザー�
 完了ターンを既存の通知経路へ送ります。元の拡張への返信実行、承認、アイドル時の
 外部 wake は未対応です。[ガイド](docs/antigravity-observer.md)を参照してください。
 
-v3.1 は、Slack 返信と Git 変更の説明を受け取り、結果を Slack に一度だけ送る、
-独立した公式 Antigravity CLI 会話を任意で追加します。初期権限は入力テキストのみです。
-Windows のネイティブ E2E は検証済みですが、macOS/Linux のベンダー CLI 統合は未検証です。
-既存の Codex 設定とプロバイダー認可を再利用します。
-[ヘッドレス設定ガイド](docs/antigravity-headless.md)を参照してください。
-実験的な Windows プロジェクトモードは既存の CLI 会話を登録し、Slack と Git から
-範囲を限定した読み取り・編集・テストを実行します。明示的なワークスペース権限と
-ネイティブ検証が必要です。[能力比較表](docs/antigravity-parity.md)を参照してください。
+
+任意の CLI バックエンドは、既存の会話を登録して Slack 返信と Git による作業を受け付けます。初期の権限は入力テキストに限定され、Windows プロジェクトの読み書きとテストには明示的なワークスペース権限とネイティブ検証が必要です。[ヘッドレス設定ガイド](docs/antigravity-headless.md)と[機能表](docs/antigravity-parity.md)を参照してください。
+
+任意の CLI 観測機能は、モデルの選択に依存せず既存の Antigravity 会話を検出します。Carbon と Neon は元の UUID、作業ディレクトリ、所有者を維持します。ネイティブのステータスラインコールバックを設定すると、最新のモデルと推論強度の組だけを保持します。状態が不明でも監視を継続し、許可済みの操作にはネイティブ既定値へのフォールバックを明示します。実行には引き続き現在の権限とネイティブ書き込み所有者の確認が必要です。[モデルに依存しない CLI 観測ガイド](docs/antigravity-model-neutral.md)を参照してください。
 
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、

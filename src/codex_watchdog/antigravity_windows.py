@@ -147,7 +147,16 @@ def trusted_tool_path(path,reader=None):
     return _trusted_path(path,reader,system_owner=True)
 
 
-def _trusted_path(path,reader=None,*,system_owner):
+def windows_os_tool_path(path,reader=None):
+    """Read-only OS-file ACL check allowing the Windows servicing owner.
+
+    Call only for an independently OS-resolved system binary. Private state and
+    ordinary vendor tools keep their existing ownership boundary.
+    """
+    return _trusted_path(path,reader,system_owner=True,trusted_installer=True)
+
+
+def _trusted_path(path,reader=None,*,system_owner,trusted_installer=False):
     if sys.platform != 'win32':
         value = Path(path).lstat()
         return (value.st_uid==os.getuid() or system_owner and value.st_uid==0) and not value.st_mode & 0o022
@@ -162,6 +171,8 @@ def _trusted_path(path,reader=None,*,system_owner):
     security.GetAce.restype = w.BOOL
     security.ConvertStringSidToSidW.argtypes = (w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p))
     security.ConvertStringSidToSidW.restype = w.BOOL
+    security.EqualSid.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    security.EqualSid.restype = w.BOOL
     kernel.LocalFree.argtypes = (ctypes.c_void_p,)
     descriptor, owner, acl = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     handles, trusted = [], []
@@ -172,13 +183,19 @@ def _trusted_path(path,reader=None,*,system_owner):
             return False
         if not owner or not acl:
             return False
-        for name in ('S-1-5-18', 'S-1-5-32-544'):
+        names=['S-1-5-18', 'S-1-5-32-544']
+        if trusted_installer:
+            # Canonical local Windows servicing SID. Resolving an account name
+            # or matching only a domain string is not the authority boundary.
+            names.append('S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        for name in names:
             sid = ctypes.c_void_p()
             if not security.ConvertStringSidToSidW(name, ctypes.byref(sid)):
                 return False
             trusted.append(sid)
+        allowed=[current[1]]+trusted
         if (not security.EqualSid(current[1],owner)
-                and not (system_owner and any(security.EqualSid(owner,sid) for sid in trusted))):
+                and not (system_owner and any(security.EqualSid(owner,sid) for sid in allowed[1:]))):
             return False
         header = ctypes.string_at(acl, 8)
         count = int.from_bytes(header[4:6], 'little')
@@ -200,7 +217,7 @@ def _trusted_path(path,reader=None,*,system_owner):
             mask = int.from_bytes(head[4:8], 'little')
             if mask & 0x500D0156:
                 sid = ctypes.c_void_p(ace.value + 8)
-                if not any(security.EqualSid(sid, candidate) for candidate in [current[1]] + trusted):
+                if not any(security.EqualSid(sid, candidate) for candidate in allowed):
                     return False
         return True
     finally:

@@ -4,6 +4,7 @@ name: Candidate package gates
     paths:
     - pyproject.toml
     - src/**
+    - tests/**
     - scripts/**
     - packaging/**
     - requirements-*.txt

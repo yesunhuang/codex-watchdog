@@ -5,16 +5,21 @@ same WatchDog collaboration behavior with a different native backend. Existing
 Google VS Code observer installations remain optional legacy outbound observers;
 no plugin or historical conversation is removed or merged.
 
-**Released 3.1.0 is a text-only Slack/Git relay, not coding-agent parity.**
-The source increment below is unreleased. Native discovery and a disposable
-text-only terminal handoff have Windows receipts. Existing-session enrollment
-and same-ID terminal return also have disposable-project Windows receipts.
-Coding remains experimental. A versioned per-workspace policy has native Windows
-read/edit/test, AppContainer and Git-to-code-to-Slack evidence. Dispatch requires
-matching private acceptance; other grants stay blocked. Earlier strict-policy
-denials remain terminal. Real human and independently authorized bot coding replies
-also passed on that same Windows conversation, each with one mapped result.
-General onboarding, package/upgrade gates and full parity remain unaccepted.
+Release 3.3.0 includes opt-in Windows CLI stream enrollment, scoped project
+coding and automatic discovery within a trusted workspace. Existing permission
+grants require matching native acceptance; an observed model never creates a
+tool grant or changes native writer ownership.
+
+The 3.4 CLI observer adds model-neutral activity discovery and latest-only
+model/effort metadata on Windows, macOS and Linux. Explicit native statusline
+configuration supplies authenticated selection updates through a pinned catalog.
+Missing state keeps observation available and marks native-default fallback for
+otherwise permitted actions. Generic restoration of unknown native tool policy
+and safe automatic return to an original writer remain unsupported. See the
+[model-neutral guide](antigravity-model-neutral.md).
+
+The comparison below retains the original 3.1 inline tier as its baseline;
+additional Windows execution capabilities preserve their explicit opt-in scope.
 
 | Contract | Existing Codex route | Released `agy-headless` 3.1.0 | Current CLI source increment / remaining gap |
 | --- | --- | --- | --- |

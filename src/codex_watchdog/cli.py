@@ -77,6 +77,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    passive = commands.add_parser('agy-observe-enable', help='opt in a workspace to passive CLI metadata observation; no model/tool grant')
+    passive.add_argument('--workspace', type=_path, required=True)
+    passive.add_argument('--authorization-reference', required=True)
+    include = commands.add_parser('agy-observe-include', help='include one exact existing CLI UUID in passive observation')
+    include.add_argument('--conversation', type=_thread_id, required=True)
+    statusline = commands.add_parser('agy-observe-statusline', help='authenticate and ingest one live native status-line callback into latest-only selection state; no execution authority')
+    statusline.add_argument('--conversation', type=_thread_id, required=True)
+    statusline.add_argument('--executable', type=_path, required=True)
+    statusline.add_argument('--sha256', required=True)
+    statusline.add_argument('--catalog', type=_path)
+    statusline.add_argument('--vendor-db', type=_path)
+    for name in ('agy-observe-status', 'agy-observe-disable', 'agy-observe-run'):
+        passive = commands.add_parser(name, help='model-neutral passive CLI observation; execution unavailable')
+        if name == 'agy-observe-run':
+            passive.add_argument('--once', action='store_true')
+            passive.add_argument('--poll-seconds', type=float, default=3)
+            passive.add_argument('--notify',action='store_true',help='send passive activity notices through saved providers; no replies or execution')
+
     agy_init = commands.add_parser('agy-headless-init', help='opt in to a NEW separately owned text-only CLI conversation')
     agy_init.add_argument('--workspace', type=_path, required=True)
     agy_init.add_argument('--inline-cwd', type=_path, required=True)
@@ -398,6 +416,9 @@ def _prompt(message: Optional[str], prompt_file: Optional[Path]) -> str:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command.startswith('agy-observe-'):
+        from .agy_observer_cli import run
+        return run(args)
     if args.command.startswith('agy-workspace-'):
         from .agy_workspace_cli import run
         return run(args)

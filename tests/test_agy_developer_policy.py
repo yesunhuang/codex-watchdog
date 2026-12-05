@@ -130,10 +130,19 @@ def test_passive_skill_data_is_part_of_the_reviewed_manifest(tmp_path):
     assert project.context_snapshot(tmp_path)!=before
 
 
-def test_existing_write_path_cannot_be_a_hardlink_to_another_file(developer):
+def test_existing_write_path_cannot_be_a_hardlink_to_another_file(developer,monkeypatch):
     import os
     root=Path(developer['workspace']['path']);other=root/'retained.txt';other.write_text('retained data')
-    os.link(str(other),str(root/'change.py'))
+    target=root/'change.py'
+    try:os.link(str(other),str(target))
+    except OSError:
+        target.write_text('retained data');original=Path.stat
+        def linked(self,*args,**kwargs):
+            info=original(self,*args,**kwargs)
+            if self==target:
+                values=list(info);values[3]=2;return os.stat_result(values)
+            return info
+        monkeypatch.setattr(Path,'stat',linked)
     with pytest.raises(AgentUnavailable,match='write_path_untrusted'):workspace.validate_grant(developer,root)
 
 
@@ -217,3 +226,67 @@ def test_expected_cwd_must_be_an_explicit_absolute_native_field(capture,monkeypa
     if value is None:rows[0]['init'].pop('cwd')
     else:rows[0]['init']['cwd']=value
     assert parse(capture)['outcome']=='uncertain'
+
+
+def _exact_budget_grant(developer):
+    exact=copy.deepcopy(developer)
+    exact['developer_git']['commit_message']='m'
+    files=list(exact['developer_git']['files'])
+    while project.MAX_NATIVE_COMMAND_CHARS-len(project.git_commands(exact)['commit'])>150:
+        files.append('sub/item_'+f'{len(files):02d}_'+'a'*30+'.py')
+        exact['write_paths']=list(files)
+        exact['developer_git']['files']=list(files)
+    remaining=project.MAX_NATIVE_COMMAND_CHARS-len(project.git_commands(exact)['commit'])
+    exact['developer_git']['commit_message']='m'*(1+remaining)
+    return exact
+
+
+def test_literal_git_command_budget_rejects_over_512_before_external_execution(developer,monkeypatch):
+    from types import SimpleNamespace
+    from codex_watchdog import agy_native
+    assert project.MAX_NATIVE_COMMAND_CHARS==512
+    root=Path(developer['workspace']['path'])
+    short_commands=project.git_commands(developer)
+    assert max(len(item) for item in short_commands.values())<=512
+    assert workspace.validate_grant(developer,root)==developer
+    exact=_exact_budget_grant(developer)
+    exact_commands=project.git_commands(exact)
+    assert len(exact_commands['commit'])==512 and max(len(item) for item in exact_commands.values())==512
+    assert workspace.validate_grant(exact,root)==exact
+    assert 'command('+exact_commands['commit']+')' in workspace.policy(exact)['permissions']['allow']
+    over=copy.deepcopy(exact)
+    over['developer_git']['commit_message']+='x'
+    monkeypatch.setattr(project.subprocess,'run',lambda *a,**k:pytest.fail('over-budget command reached git inspection'))
+    with pytest.raises(AgentUnavailable,match='command_budget'):project.git_commands(over)
+    with pytest.raises(AgentUnavailable,match='command_budget'):workspace.policy(over)
+    with pytest.raises(AgentUnavailable,match='command_budget'):workspace.validate_grant(over,root)
+    native=workspace.WorkspaceNative(Path(over['test_runner']['python']),'exe','cfg',root,over)
+    monkeypatch.setattr(agy_native,'executable_hash',lambda path:'exe')
+    monkeypatch.setattr(agy_native,'customization_snapshot',lambda **kwargs:'cfg')
+    monkeypatch.setattr(agy_native,'private_path',lambda path:True)
+    monkeypatch.setattr(workspace,'os',SimpleNamespace(name='nt'))
+    monkeypatch.setattr(agy_native.subprocess,'Popen',lambda *a,**k:pytest.fail('over-budget command launched native child'))
+    with pytest.raises(AgentUnavailable,match='command_budget'):
+        native.run('fixture',before_feed=lambda _:None)
+
+
+def test_many_files_pushing_stage_or_commit_over_512_is_rejected(developer):
+    files=['development/model-neutral/src/codex_watchdog/module_'+f'{index:02d}'+'.py' for index in range(10)]
+    developer['write_paths']=list(files)
+    developer['developer_git']['files']=list(files)
+    developer['developer_git']['commit_message']='Short msg'
+    with pytest.raises(AgentUnavailable,match='command_budget'):project.git_commands(developer)
+
+
+def test_v3_over_budget_grant_or_clipped_command_remains_uncertain_in_parser(capture):
+    rows,options,info=v3_publishing_capture(capture)
+    assert parse(capture)['outcome']=='completed'
+    clipped=copy.deepcopy(rows)
+    stage_row=next(row['step_update'] for row in clipped if row.get('step_update',{}).get('step_index')==14)
+    stage_row['tool_info']['parameters']['CommandLine']=stage_row['tool_info']['parameters']['CommandLine'][:40]+'...'
+    assert parse((clipped,options))['outcome']=='uncertain'
+    over_options=copy.deepcopy(options)
+    files=['development/model-neutral/src/codex_watchdog/file_'+f'{index:02d}'+'.py' for index in range(10)]
+    over_options['grant']['write_paths']=list(files)
+    over_options['grant']['developer_git']['files']=list(files)
+    assert parse((rows,over_options))['outcome']=='uncertain'
