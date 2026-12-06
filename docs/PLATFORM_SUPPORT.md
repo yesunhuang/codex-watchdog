@@ -14,7 +14,7 @@ observer remains an optional legacy outbound route; it is not removed or
 disabled. CLI adoption is a backend substitution goal, not a claim that the
 3.1 text-only tier already matches Codex. See the [specific parity matrix](antigravity-parity.md).
 
-The 3.4.1 candidate's canonical controlled text path has native Windows/macOS
+Release 3.4.1's canonical controlled text path has native Windows/macOS
 Neon/Carbon output and genuine same-UUID human Slack reply qualification. New
 product-launched sessions obtain their native UUID automatically. This is not
 arbitrary held-TUI capture or import of a pre-existing Git/tool policy. Candidate,
@@ -25,15 +25,15 @@ The existing project tier has qualified Windows existing-CLI enrollment, termina
 return and an explicitly granted Git-to-code-to-Slack prototype. Its guarded
 test proves AppContainer execution and specific denied operations; Windows
 outside-profile read visibility still applies. Genuine human and authorized-bot
-coding replies also passed on the same project. General onboarding and
-release/upgrade gates remain pending; other hosts/grants cannot inherit that
-per-workspace acceptance. Detached workers suppress Git terminal windows but
+coding replies also passed on the same project. Other hosts/grants cannot inherit
+that per-workspace coding acceptance; canonical text onboarding and frozen-release
+gates have their separate evidence. Detached workers suppress Git terminal windows but
 have no accepted reboot/logoff/pre-login persistence guarantee.
 
 | Execution mode | Current level | What is verified | What remains |
 | --- | --- | --- | --- |
 | Google Antigravity official VS Code extension, Windows | **Opt-in observer** | Authenticated callback and bounded normal no-tool span; existing notification routes with at-most-once claims | Original-extension replies, approvals and idle external wake unavailable; see the [observer guide](antigravity-observer.md) |
-| Official Antigravity CLI canonical text session | **Native Windows/macOS qualification; 3.4.1 candidate** | Controlled new no-UUID launches and explicitly consented idle targets, Neon/Carbon isolation, canonical FIFO/route/ticket and real human same-UUID replies | Frozen release/host upgrade gates remain separate; Linux native managed execution, arbitrary held-TUI output and generic previous-policy restoration are unverified; see the [canonical guide](antigravity-canonical.md) |
+| Official Antigravity CLI canonical text session | **Released in 3.4.1; native Windows/macOS qualification** | Controlled new no-UUID launches and explicitly consented idle targets, Neon/Carbon isolation, canonical FIFO/route/ticket and real human same-UUID replies | Each installed host and existing policy requires its own acceptance; Linux native managed execution, arbitrary held-TUI output and generic previous-policy restoration are unverified; see the [canonical guide](antigravity-canonical.md) |
 | Official Antigravity CLI project tool tier | **Explicitly qualified Windows scope** | Reviewed file/Git/test grants, exact owner, AppContainer proof and terminal claims | Existing project policies require compatible individual qualification; no grants copied into another session |
 | Model-neutral Antigravity CLI observation | **Opt-in activity and selection metadata** | Windows/macOS/Linux activity discovery; configured authenticated statusline callbacks; one latest model/effort pair and bounded default-warning state | Selection metadata grants no execution authority. An omitted actual default model leaves only that attempt uncertain; see the [CLI observer guide](antigravity-model-neutral.md) |
 | Windows x64 local desktop | **Full E2E verified; stable reference** | Native hooks, exact live workspace/thread ownership, 30-second Stop continuation, queue wake, Git observation, Slack/SMTP, Slack reply relay, Remote-SSH adapters, packaged one-click startup, previous-release upgrade, and embedded icon | Continue regression dogfood for every release |

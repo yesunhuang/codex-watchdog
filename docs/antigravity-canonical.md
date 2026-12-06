@@ -1,6 +1,6 @@
 # Canonical Antigravity CLI lifecycle
 
-The 3.4.1 candidate integrates opted-in CLI text sessions with the existing
+Release 3.4.1 integrates opted-in CLI text sessions with the existing
 HeadlessBackend, canonical catalog, native FIFO, SessionRoutes and notifier.
 The native result, Slack ticket and authorized human reply belong to the same
 exact conversation, generation, workspace and current owner. Windows and macOS

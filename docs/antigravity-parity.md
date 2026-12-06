@@ -1,7 +1,7 @@
 # Codex and Antigravity CLI capability parity
 
 The official `agy` CLI uses the existing canonical native worker, catalog, FIFO,
-SessionRoutes, reply tickets and notifier. The 3.4.1 candidate has real controlled
+SessionRoutes, reply tickets and notifier. Release 3.4.1 has real controlled
 Neon/Carbon results and same-UUID human Slack round trips on Windows and macOS.
 See the [canonical setup guide](antigravity-canonical.md). Package, installed-host
 and existing-project policy acceptance remain separate from source qualification.
@@ -12,7 +12,7 @@ and existing-project policy acceptance remain separate from source qualification
 | Existing idle conversation | Exact UUID, indexed root, executable/configuration, owner and policy must qualify | A held TUI or mismatched worktree blocks native input; no database rewrite |
 | Native completion and human Slack reply | Windows/macOS native results, actual private bot IDs, real human admission and same-UUID completion verified | Admission ACK is not completion; a returned result has a new ticket for the same target |
 | Multiple models and sessions | Concrete eligible Neon/Carbon model and effort; distinct same-workspace targets | No guessed alias, copied authority or silent fallback |
-| Existing project permissions | Explicitly qualified Windows project tier retained | Prior native Git/tool authority requires a compatible qualified adapter; never silently replace it with no-tools |
+| Existing project permissions | Qualified Windows project tier and one individually qualified macOS existing-native policy retained | Prior native Git/tool authority requires a compatible qualified adapter; initial macOS result qualification is zero-tool text, not a Git-tool stream; never silently replace authority with no-tools |
 | Hook/MCP project configuration | Stable bounded file hashes participate in the workspace snapshot | Presence is not execution authority; existing startup and tool policy need native review |
 | Passive model-neutral observation | Bounded metadata discovery and configured latest-selection state | Metadata is not answer text or executable reply authority |
 | Durable delivery and FIFO | Pre-effect claims, bounded current-tip coalescing and exact native custody | Uncertain effects are not replayed; independent eligible work continues |
