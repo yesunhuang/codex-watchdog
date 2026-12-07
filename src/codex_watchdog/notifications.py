@@ -844,7 +844,8 @@ class EnvironmentNotifier:
         failures = []
         outcomes = None
 
-        protected = (len(self.config.interactive_providers) > 1
+        managed_headless = event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless'
+        protected = (managed_headless or len(self.config.interactive_providers) > 1
                      or getattr(self, "relay_runtime", None) is not None
                      or "slack" in self.config.interactive_providers and self.config.slack_configured
                      or "lark" in self.config.interactive_providers and self.config.lark.configured)
@@ -852,7 +853,7 @@ class EnvironmentNotifier:
             delivery = self._deliver_both(event)
             # Preserve SMTP/desktop fallback when neither messaging provider
             # delivered. A partial send remains visibly failed, not all-sent.
-            if delivery.channel != "local_audit":
+            if delivery.channel != "local_audit" or managed_headless:
                 return delivery
             attempts.extend(delivery.attempted_channels)
             outcomes = delivery.provider_outcomes
@@ -1044,7 +1045,9 @@ class EnvironmentNotifier:
         outcomes = {}
         configuration = {"slack": self.config.slack_configured, "lark": self.config.lark.configured,
                          "onebot": self.config.onebot.configured}
-        for provider in self.config.interactive_providers:
+        providers = (('slack',) if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless'
+                     else self.config.interactive_providers)
+        for provider in providers:
             configured = configuration[provider]
             if provider == "onebot":
                 # OneBot's own journal fences its sends separately from the
@@ -1107,11 +1110,14 @@ class EnvironmentNotifier:
             outcomes[provider] = "sent"
             delivered.append(provider)
         return _DeliveryResult(
-            "sent" if len(delivered) == len(self.config.interactive_providers) else "delivery_failed",
+            "sent" if len(delivered) == len(providers) else "delivery_failed",
             "+".join(delivered) or "local_audit", tuple(attempts),
             self._combine_error_digests(tuple(failures)), outcomes)
 
     def _slack_message(self, event):
+        if (event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless'
+                and (not self.config.slack_post_configured or not self.config.slack_relay_configured)):
+            raise ValueError('headless_authenticated_slack_route_required')
         try:
             machine = _notification_label_component(socket.gethostname()) or "unknown"
         except OSError:
@@ -1143,6 +1149,9 @@ class EnvironmentNotifier:
                     scope=self.config.slack_channel_id,
                 )
                 bound_channel = routes.destination(relay_target)
+            if (event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless'
+                    and (relay_target is None or not bound_channel)):
+                raise ValueError('headless_authorized_destination_required')
             target_channel = bound_channel or self.config.slack_channel_id
             if event.relay_target is not None and event.relay_target.agent_kind == 'agy-headless':
                 from .agy_presentation import format_gemini_slack_text, identity_header

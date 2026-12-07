@@ -134,9 +134,16 @@ def redacted_output(text, binding):
     for path in sorted((binding['workspace'], binding['inline_cwd'], binding['runtime'], str(Path.home())), key=len, reverse=True):
         for spelling in {path, path.replace('\\', '/')}:
             text = re.sub(re.escape(spelling), '[local path]', text, flags=re.I if os.name == 'nt' else 0)
-    text = re.sub(r'\b(?:xox[baprs]-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{16,})\b', '[redacted token]', text)
+    text = re.sub(r'\b(?:xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{16,})\b', '[redacted token]', text)
     text = re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [redacted]', text)
-    return text[:8192]
+    text = re.sub(r'(?i)([a-z][a-z0-9+.-]{0,31}://)[^\s/@]+@', r'\1[redacted credentials]@', text)
+    text = re.sub(r'\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}\b|\bAKIA[A-Z0-9]{16}\b', '[redacted token]', text)
+    text = re.sub(r'(?i)\bBasic\s+[A-Za-z0-9+/]+=*', 'Basic [redacted]', text)
+    text = re.sub(r'''(?imx)(\b(?:[a-z][a-z0-9_]{0,127}_)?(?:api[_-]?(?:key|secret)|(?:access|refresh|session)[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|password|passwd)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s,;\r\n"']+)''',
+                  r'\1[redacted credential]', text)
+    limit = 8192
+    suffix = '\n[Excerpt truncated to the bounded Slack message limit.]'
+    return text if len(text) <= limit else text[:limit-len(suffix)] + suffix
 
 
 def tool_policy_label(binding):
@@ -517,7 +524,11 @@ class HeadlessBackend:
                 from .agy_workspace import require_native_acceptance
                 require_native_acceptance(self)
         except Exception as error:
-            result = dict(outcome='uncertain', reason=type(error).__name__)
+            prior = result if 'result' in locals() and isinstance(result, dict) else {}
+            result = dict(prior, outcome='uncertain', reason=type(error).__name__)
+            if prior:
+                result['verification_warnings'] = list(dict.fromkeys(
+                    list(prior.get('verification_warnings', ())) + ['post_IO_context_drift']))
         finally:
             self.busy = False
         return self._finish_work(work, result, notifier, stdin_sha256=stdin_sha256)
@@ -526,57 +537,84 @@ class HeadlessBackend:
         """Single canonical queue-result/notification path for accepted native IO."""
         if self.worker is None or not self._owns_lifetime(self.worker):
             raise AgentUnavailable('headless_completed_result_requires_owned_worker')
-        delivery_withheld = False
         if result.get('outcome') == 'completed' and self.binding.get('schema_version') in (3, 4):
             from .agy_external_output import reason as safe_reason
-            from .agy_workspace_authority import require, consent
-            from .session_routes import SessionRoutes
-            from .slack_poll import SlackPollingThreadStore
+            from .agy_workspace_authority import require
             try:
                 self._check_paths()
-                self.native.preflight()
                 require(self)
-                value = consent(Path(self.binding['workspace_auto_acceptance']['control']))
-                routes = SessionRoutes(SlackPollingThreadStore(self.runtime), scope=value['provider']['scope'])
-                if routes.destination(self.target) is None:
-                    raise AgentUnavailable('headless_completed_result_requires_authorized_route')
             except Exception as error:
-                delivery_withheld = True
+                # Execution qualification drift changes confidence, not the
+                # independently authenticated recipient route in the notifier.
                 result = dict(
                     result,
                     outcome='uncertain',
                     native_outcome='completed',
                     native_completed=True,
-                    delivery_withheld=True,
-                    delivery_withheld_reason=safe_reason(error),
+                    verification_warning_reason=safe_reason(error),
+                    verification_warnings=list(dict.fromkeys(
+                        list(result.get('verification_warnings', ())) + ['post_IO_context_drift'])),
                 )
         result.update(input_id=work['input_id'], payload_sha256=work['payload_sha256'],
                       native_stdin_sha256=stdin_sha256,
                       target=self.target.to_dict(), worker_epoch=self.worker['worker_epoch'],
                       completed_at=time.time(), automatic_retry=False)
         self.queue.finish(work, result)
-        if result['outcome'] == 'uncertain':
-            from .agy_terminal_status import notify_terminal_failure
-            result['failure_notification'] = notify_terminal_failure(self, work['seq'], notifier)
-        if result['outcome'] == 'completed' and not delivery_withheld:
-            # One claim before notify; a crash-left claim is terminal. Existing
-            # notifier also durably claims the actual provider payload/address.
-            claims = self.directory / 'notifications'
-            claims.mkdir(mode=0o700, exist_ok=True)
-            path = claims / (sha(work['input_id'].encode()) + '.claim.json')
-            write_new(path, dict(input_id=work['input_id'], response_sha256=result['response_sha256']))
-            from .agy_presentation import managed_presentation
-            from .notifications import NotificationEvent
-            event = NotificationEvent(self.target.workspace_id, 'agy_headless_result',
-                sha((work['input_id'] + '\0' + result['response_sha256']).encode()),
-                '[WatchDog] Antigravity CLI completed',
-                redacted_output(result['response'], self.binding), relay_target=self.target,
-                source_thread_id=self.target.thread_id, source_born=result['completed_at'],
-                presentation=managed_presentation(self.target.thread_id, model=result.get('model'),
-                                                  effort=self.binding.get('effort')))
+        result['notification'] = self._publish_output(work, result, notifier)
+        return {key: value for key, value in result.items() if key not in ('response', 'usage', 'delivery_text')}
+
+    def _publish_output(self, work, result, notifier):
+        """The one canonical result publisher, separate from native execution."""
+        self._check_paths()
+        if (result.get('target') != self.target.to_dict()
+                or result.get('input_id') != work['input_id']
+                or result.get('payload_sha256') != work['payload_sha256']):
+            raise AgentUnavailable('headless_output_receipt_identity_changed')
+        key = sha(work['input_id'].encode())
+        # Retained status-only claims are historical one-shot effects too.
+        if any((self.directory/'notifications'/name).exists() for name in
+               (key+'.claim.json', 'failure-'+key+'.claim.json')):
+            return dict(status='duplicate', automatic_retry=False)
+        # One claim before notify; a crash-left claim is terminal. Existing
+        # notifier also durably claims the actual provider payload/address.
+        claims = self.directory / 'notifications'
+        claims.mkdir(mode=0o700, exist_ok=True)
+        path = claims / (sha(work['input_id'].encode()) + '.claim.json')
+        text = result.get('response') if result['outcome'] == 'completed' else result.get('delivery_text') or result.get('response')
+        if not isinstance(text, str) or not text.strip():
+            text = 'No readable native output retained.'
+        if result['outcome'] != 'completed':
+            warnings = list(result.get('verification_warnings', ()))
+            if result.get('stderr_bytes', 0): warnings.append('stderr_present')
+            if not warnings: warnings.append('parse_uncertain')
+            warnings = [w for w in dict.fromkeys(warnings) if isinstance(w, str) and re.fullmatch(r'[A-Za-z_]{1,64}', w)]
+            kind = 'Assistant text (unverified)' if result.get('delivery_kind') == 'assistant_text' or result.get('response') else 'Stream/progress excerpt'
+            text = ('\u26a0\ufe0f UNVERIFIED / PARTIAL \u2014 native run not confirmed complete\n'
+                    + 'Warnings: ' + ', '.join(warnings) + '\n'
+                    + f'Process exit: {result.get("returncode", "unknown")}; sequence {work["seq"]}.\n'
+                    + kind + ':\n' + text)
+        rendered = redacted_output(text, self.binding)
+        output_hash = result['response_sha256'] if result['outcome']=='completed' else sha(rendered.encode())
+        try:
+            write_new(path, dict(input_id=work['input_id'], response_sha256=output_hash,
+                                 native_outcome=result['outcome'], automatic_retry=False))
+        except FileExistsError:
+            return dict(status='duplicate', automatic_retry=False)
+        from .agy_presentation import managed_presentation
+        from .notifications import NotificationEvent
+        event = NotificationEvent(self.target.workspace_id, 'agy_headless_result',
+            sha((work['input_id'] + '\0' + output_hash).encode()),
+            '[WatchDog] Antigravity CLI completed' if result['outcome']=='completed' else '\u26a0\ufe0f UNVERIFIED / PARTIAL \u2014 native run not confirmed complete',
+            rendered, relay_target=self.target,
+            source_thread_id=self.target.thread_id, source_born=result['completed_at'],
+            presentation=managed_presentation(self.target.thread_id, model=result.get('model'),
+                                              effort=self.binding.get('effort')))
+        try:
             notified = notifier.notify(event).to_dict()
-            write_new(path.with_name(path.name.replace('.claim.', '.receipt.')), notified)
-        return {key: value for key, value in result.items() if key not in ('response', 'usage')}
+        except Exception as error:
+            notified = dict(status='delivery_failed', error_type=type(error).__name__, automatic_retry=False)
+        write_new(path.with_name(path.name.replace('.claim.', '.receipt.')), notified)
+        return notified
 
     def complete_owned_bootstrap(self, input_id, prompt, result, notifier):
         """Adopt this process's preclaimed new-UUID bootstrap through canonical FIFO.

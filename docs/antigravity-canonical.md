@@ -112,11 +112,16 @@ Changing the payload under the same request ID refuses instead of replaying it.
 
 ## Compatibility and migration
 
-Qualified canonical workers report terminal uncertain attempts through the same
-authenticated private Slack route, separately from completed model answers.
-These bounded statuses contain the sequence, abbreviated session/trigger and a
-fixed reason class; they contain no partial response or raw diagnostics. A send
-is durably claimed once and is never automatically retried. An operator may
+Qualified canonical workers deliver actual recoverable uncertain/partial output
+through the same authenticated private Slack route, prominently labeled
+`UNVERIFIED / PARTIAL — native run not confirmed complete`. Verification and
+delivery are separate. Stderr, timeout, incomplete final responses, tool failures,
+missing model/effort evidence and post-IO execution drift downgrade confidence
+instead of silencing the current result. Actual assistant text is preferred;
+safe progress metadata is labeled as progress. No readable retained output
+produces a truthful warning notice. Bounded excerpts carry an explicit
+truncation label and common credential masking. A send is durably claimed once
+and is never automatically retried. An operator may
 request the status of one exact historical terminal sequence with
 `agy-headless-notify-failure --seq <number>` using that target's runtime. This
 does not invoke the model, change the FIFO result, reopen old tickets or scan

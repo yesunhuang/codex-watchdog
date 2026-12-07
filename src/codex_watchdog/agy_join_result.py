@@ -9,7 +9,7 @@ import json
 import re
 
 from .agent_dispatch import AgentUnavailable
-from .agy_native import MAX_NATIVE_EVENTS, parse_capture, sha
+from .agy_native import MAX_NATIVE_EVENTS, parse_capture, recoverable_output, sha
 from .antigravity_hook import decode
 
 
@@ -81,6 +81,22 @@ def git_tool_guidance(native_policy, *, platform):
 
 def parse_join_capture(stdout, stderr, returncode, *, native_policy, expected_session,
                        cwd, expected_model, expected_effort):
+    result = _parse_join_verified(stdout, stderr, returncode, native_policy=native_policy,
+        expected_session=expected_session, cwd=cwd, expected_model=expected_model, expected_effort=expected_effort)
+    try:
+        output_limit = native_stdout_limit(native_policy)
+    except (AgentUnavailable, KeyError, TypeError):
+        output_limit = 262144
+    result.update(recoverable_output(stdout, stderr, returncode, expected_session=expected_session,
+        expected_model=expected_model, expected_effort=expected_effort,
+        stdout_limit=output_limit))
+    if result['outcome'] != 'completed' and not result['verification_warnings']:
+        result['verification_warnings'].append('parse_uncertain')
+    return result
+
+
+def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_session,
+                         cwd, expected_model, expected_effort):
     """Retain exact turn/model checks while allowing qualified completed tools."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)

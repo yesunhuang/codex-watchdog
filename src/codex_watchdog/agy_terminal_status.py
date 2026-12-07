@@ -1,22 +1,19 @@
-"""One bounded failure status through the existing canonical notifier and route.
+"""Explicit terminal-result selection for the existing canonical publisher.
 
-No native invocation, queue mutation, history scan or partial-response delivery.
+No native invocation, queue mutation, history scan or second sender.
 """
 import json
-import re
 from pathlib import Path
 
 from .agent_dispatch import AgentUnavailable
 from .agy_native import sha
-from .storage import FileLock
 
 
 def notify_terminal_failure(backend, seq, notifier):
-    from .agy_headless import write_new
     from .agy_catalog import worker_owner, reason
     from .agy_local_route import provider_context
-    from .agy_presentation import managed_presentation
-    from .notifications import NotificationEvent
+    from .antigravity_hook import read_json, safe_path
+    from .antigravity_windows import private_path
     from .session_routes import SessionRoutes
     from .slack_poll import SlackPollingThreadStore
 
@@ -34,11 +31,10 @@ def notify_terminal_failure(backend, seq, notifier):
     directory = backend.directory / 'notifications'
     directory.mkdir(mode=0o700, exist_ok=True)
     claim = directory / ('failure-' + sha(row[0].encode()) + '.claim.json')
-    if claim.exists():
+    if claim.exists() or (directory/(sha(row[0].encode())+'.claim.json')).exists():
         return dict(status='duplicate', automatic_retry=False)
     try:
         backend._check_paths()
-        backend.native.preflight()
         owner = worker_owner(backend)  # Current exact worker, not the old attempt's epoch.
         config = getattr(notifier, 'config', None)
         if config is None or getattr(config, 'interactive_transport', None) != 'slack':
@@ -49,12 +45,19 @@ def notify_terminal_failure(backend, seq, notifier):
             raise AgentUnavailable('headless_failure_authorized_route_required')
         control = backend.binding.get('workspace_auto_acceptance')
         if control is not None:
-            from .agy_workspace_authority import require, consent
-            require(backend)
-            expected = consent(Path(control['control']))['provider']
+            # The recipient consent stays sealed independently of current
+            # execution-context/artifact qualification.
+            path=safe_path(Path(control['control'])/'consent.json')
+            if not private_path(path.parent):
+                raise AgentUnavailable('headless_workspace_authority_untrusted')
+            with path.open('rb') as stream: raw=stream.read(32769)
+            if len(raw)>32768 or sha(raw)!=control['consent_sha256']:
+                raise AgentUnavailable('headless_failure_recipient_consent_changed')
+            value=json.loads(raw)
+            if value.get('owner')!=backend.binding['owner']:
+                raise AgentUnavailable('headless_failure_recipient_owner_changed')
+            expected=value['provider']
         elif backend.binding.get('tool_tier') is not None:
-            from .agy_workspace import require_native_acceptance
-            require_native_acceptance(backend)
             expected = None
         else:
             raise AgentUnavailable('headless_failure_qualified_authority_required')
@@ -66,29 +69,20 @@ def notify_terminal_failure(backend, seq, notifier):
             raise AgentUnavailable('headless_failure_current_route_changed')
     except Exception as error:
         return dict(status='withheld', reason=reason(error), automatic_retry=False)
-    # Never expose arbitrary exception strings, diagnostics or model output.
-    code = result.get('reason')
-    known = {'native_error_or_diagnostic', 'native_join_stream_unverified',
-             'native_timeout', 'native_output_limit', 'native_capture_unverified'}
-    code = code if code in known else 'native_result_unverified'
-    trigger = row[2][:12] if isinstance(row[2], str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', row[2]) else 'non-Git input'
-    body = (f'Gemini CLI attempt failed / terminal uncertain. Session {backend.target.thread_id[:8]}, '
-            f'sequence {seq}, trigger {trigger}; reason: {code}. '
-            'No verified completed answer was delivered. This attempt will not be replayed.')
-    event = NotificationEvent(backend.target.workspace_id, 'agy_headless_failure',
-        sha(('failure\0' + row[0] + '\0' + row[1]).encode()),
-        '[WatchDog] Gemini CLI attempt failed / terminal uncertain', body,
-        relay_target=backend.target,
-        source_thread_id=backend.target.thread_id, source_born=result['completed_at'],
-        presentation=managed_presentation(backend.target.thread_id))
-    with FileLock(backend.directory / 'failure-notification.lock'):
-        if claim.exists():
-            return dict(status='duplicate', automatic_retry=False)
-        write_new(claim, dict(schema_version=1, seq=seq, input_id=row[0], target=backend.target.to_dict(),
-                              worker_epoch=owner['worker_epoch'], automatic_retry=False))
-    try:
-        receipt = notifier.notify(event).to_dict()
-    except Exception as error:
-        receipt = dict(status='uncertain', error_type=type(error).__name__, automatic_retry=False)
-    write_new(claim.with_name(claim.name.replace('.claim.', '.receipt.')), receipt)
-    return receipt
+    capture=backend.directory/'diagnostic-captures'/(sha(row[0].encode())+'.json')
+    if not result.get('delivery_text') and capture.exists():
+        try:
+            value=read_json(capture,4194304)
+            stdout=value['stdout'].encode('utf8');stderr=value['stderr'].encode('utf8')
+            if (sha(stdout)!=result.get('stdout_sha256') or sha(stderr)!=result.get('stderr_sha256')
+                    or value.get('native_process')!=result.get('native_process')
+                    or value.get('returncode')!=result.get('returncode')):
+                raise ValueError('capture_identity_changed')
+            from .agy_native import recoverable_output
+            result.update(recoverable_output(stdout,stderr,value['returncode'],
+                expected_session=backend.target.thread_id,expected_model=backend.binding['model'],
+                expected_effort=backend.binding.get('effort'),stdout_limit=backend.native._stdout_limit()))
+        except Exception:
+            result['verification_warnings']=['capture_unverified','parse_uncertain']
+    work=dict(seq=seq,input_id=row[0],payload_sha256=row[1],oid=row[2])
+    return backend._publish_output(work,result,notifier)

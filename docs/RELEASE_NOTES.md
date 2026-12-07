@@ -10,12 +10,17 @@ and text defaults remain unchanged. Native output still requires the exact
 session/model, valid tool results and a complete verified response before relay.
 Timeouts, unverified results and uncertain claims are never replayed.
 
-Terminal uncertain attempts now produce a separate bounded failure status through
-the existing authenticated canonical private route. Status messages never expose
-partial answers or diagnostics, rerun native input or change its terminal result.
-One explicit sequence can be reported for an earlier failure; durable claims
-prevent duplicate or uncertain-send retries. Unverified routes withhold the status
-and expose a local refusal instead of falling back to another channel.
+Recoverable unverified or partial native output now travels through the same
+canonical exact-session route with a prominent UNVERIFIED / PARTIAL warning.
+Execution confidence and provider delivery are independent. Stderr, timeouts,
+failed tools, incomplete final-response evidence and post-run context drift
+produce warnings instead of silence. Actual assistant text is preferred; safe
+progress metadata or a truthful missing-text notice covers other outcomes.
+Bounded capture survives pipe/deadline failure, excerpts are labeled, credentials
+are masked, and durable claims prevent duplicate or uncertain-send retries.
+Missing or foreign routes remain refused, with no default-channel/email fallback.
+The explicit terminal-result command uses this same publisher without rerunning
+native input or changing its original terminal result.
 
 An explicitly enabled workspace can be paused safely after instruction-context
 drift while execution stays blocked until requalification. A legacy coding-grant

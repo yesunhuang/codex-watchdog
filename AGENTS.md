@@ -1,5 +1,17 @@
 # Codex WatchDog development guidelines
 
+## Output verification and delivery
+
+Deliver recoverable actual native output even when execution is unverified or
+partial, prominently labeled `UNVERIFIED / PARTIAL — native run not confirmed
+complete`. If no readable output survives, send a truthful warning/status.
+Stderr, timeouts, failed tools, missing model/effort/final-response evidence and
+post-IO execution-context drift affect verification; they do not independently
+veto notification. Keep exact authenticated sender/recipient/session routing,
+credential privacy, native execution/tool permissions, custody and durable
+one-shot delivery claims. Never replay native work, fabricate missing text,
+forward foreign-session content or fall back to a guessed destination.
+
 These rules are durable project constraints for future implementation work. Treat them as architecture invariants, not optional preferences.
 
 ## Core boundaries

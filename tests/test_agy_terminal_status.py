@@ -23,7 +23,7 @@ def failed(backend, monkeypatch):
     work = backend.queue.take()
     result = dict(outcome='uncertain', reason='native_join_stream_unverified',
         target=backend.target.to_dict(), input_id=work['input_id'], payload_sha256=work['payload_sha256'],
-        completed_at=1796610000.0, response='PRIVATE MODEL SENTINEL', stderr='PRIVATE DIAGNOSTIC SENTINEL')
+        completed_at=1796610000.0, response='Actual retained answer. epsilon=0.1', stderr='PRIVATE DIAGNOSTIC SENTINEL')
     backend.queue.finish(work, result)
     events = []
     notifier = SimpleNamespace(config=SimpleNamespace(slack_channel_id='C0DEFAULT00',interactive_transport='slack'),
@@ -40,22 +40,19 @@ def test_failure_status_uses_canonical_target_once_without_replaying_native_or_r
     with f.b.queue.transaction() as db: assert db.execute('SELECT * FROM work').fetchall()==before
     assert len(f.events)==1
     e=f.events[0]
-    assert e.relay_target==f.b.target and e.event_type=='agy_headless_failure' and e.provider_filter is None
-    assert 'terminal uncertain' in e.message and 'native_join_stream_unverified' in e.message
+    assert e.relay_target==f.b.target and e.event_type=='agy_headless_result' and e.provider_filter is None
+    assert 'UNVERIFIED / PARTIAL' in e.message and 'parse_uncertain' in e.message
     assert 'SENTINEL' not in e.message and 'PRIVATE PROMPT' not in e.message
-    assert 'No verified completed answer' in e.message
+    assert 'Actual retained answer. epsilon=0.1' in e.message
 
 
-@pytest.mark.parametrize('stage',['route','authentication','native_pin','owner_changed'])
+@pytest.mark.parametrize('stage',['route','authentication','owner_changed'])
 def test_unverified_current_route_or_owner_never_sends(failed,monkeypatch,stage):
     f=failed
     if stage=='route':monkeypatch.setattr(SessionRoutes,'destination',lambda *a:None)
     if stage=='authentication':
         def reject(*a,**k):raise AgentUnavailable('headless_slack_existing_membership_unverified')
         monkeypatch.setattr(agy_local_route,'provider_context',reject)
-    if stage=='native_pin':
-        def reject():raise AgentUnavailable('headless_executable_changed')
-        f.b.native.preflight=reject
     if stage=='owner_changed':
         owners=iter([dict(worker_epoch='one'),dict(worker_epoch='two')])
         monkeypatch.setattr(agy_catalog,'worker_owner',lambda b:next(owners))
@@ -68,7 +65,7 @@ def test_crash_left_sender_claim_is_terminal_and_no_diagnostic_escapes(failed):
     def fail(event):raise RuntimeError('PRIVATE DIAGNOSTIC SENTINEL')
     f.notifier.notify=fail
     receipt=notify_terminal_failure(f.b,f.seq,f.notifier)
-    assert receipt==dict(status='uncertain',error_type='RuntimeError',automatic_retry=False)
+    assert receipt==dict(status='delivery_failed',error_type='RuntimeError',automatic_retry=False)
     assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='duplicate'
 
 
@@ -92,7 +89,38 @@ def test_unknown_reason_is_redacted_and_lookup_is_indexed(failed):
         plan=db.execute('EXPLAIN QUERY PLAN SELECT receipt FROM work WHERE seq=?',(f.seq,)).fetchall()
     assert len(plan)==1 and 'SEARCH' in plan[0][-1] and 'PRIMARY KEY' in plan[0][-1]
     assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
-    assert 'native_result_unverified' in f.events[0].message and 'SENTINEL' not in f.events[0].message
+    assert 'parse_uncertain' in f.events[0].message and 'SENTINEL' not in f.events[0].message
+
+
+def test_execution_preflight_is_not_an_output_delivery_gate(failed):
+    f=failed
+    f.b.native.preflight=lambda:pytest.fail('output delivery must not requalify native execution')
+    assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
+
+
+@pytest.mark.parametrize('tampered',[False,True])
+def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampered):
+    from codex_watchdog.agy_native import sha
+    f=failed;sid=f.b.target.thread_id
+    stdout=('\n'.join(json.dumps(x) for x in [
+        dict(event='init',conversation_id=sid,init=dict(model='gemini-4-neon-high')),
+        dict(event='step_update',step_update=dict(conversation_id=sid,step_type='user_input',step_index=1)),
+        dict(event='step_update',step_update=dict(conversation_id=sid,step_type='agent_response',step_index=2,text='Actual retained current-turn progress.')),
+    ])+'\n').encode()
+    stderr=b'print_timeout';process=dict(pid=123,birth='original')
+    with f.b.queue.transaction() as db:
+        result=json.loads(db.execute('SELECT receipt FROM work WHERE seq=?',(f.seq,)).fetchone()[0])
+        result.pop('response');result.update(stdout_sha256=sha(stdout),stderr_sha256=sha(stderr),native_process=process,returncode=0)
+        db.execute('UPDATE work SET receipt=? WHERE seq=?',(json.dumps(result),f.seq))
+    directory=f.b.directory/'diagnostic-captures';directory.mkdir()
+    capture=dict(stdout=stdout.decode()+('tampered' if tampered else ''),stderr=stderr.decode(),native_process=process,returncode=0)
+    (directory/(sha(result['input_id'].encode())+'.json')).write_text(json.dumps(capture),encoding='utf8')
+    f.b.native._stdout_limit=lambda:262144
+    assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
+    body=f.events[0].message
+    assert 'UNVERIFIED / PARTIAL' in body
+    if tampered:assert 'Actual retained current-turn progress.' not in body and 'capture_unverified' in body
+    else:assert 'Actual retained current-turn progress.' in body and 'print_timeout' in body
 
 
 def test_explicit_failure_command_selects_one_sequence_without_native_work(failed,monkeypatch):

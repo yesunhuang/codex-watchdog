@@ -378,7 +378,7 @@ def test_policy_successor_refuses_wrong_lineage_and_cas_rollback_preserves_origi
     native.activate_existing_native_control(env.control)
 
 
-def test_qualified_peer_policy_drift_after_native_tools_withholds_without_replay(qualified_env, monkeypatch):
+def test_qualified_peer_policy_drift_after_native_tools_warns_without_replay(qualified_env, monkeypatch):
     env=qualified_env;cid=str(uuid.uuid4());rec,notifier=_enroll_strict_existing(env,cid,monkeypatch)
     authority.disable(env.control);bundle=peer_bundle(env,cid);qualify(env,cid,bundle)
     native.activate_existing_native_control(env.control)
@@ -393,8 +393,10 @@ def test_qualified_peer_policy_drift_after_native_tools_withholds_without_replay
     with peer.own_worker():
         assert peer.queue.enqueue(request,'Synthetic scoped coding','git',oid='d'*40)=='enqueued'
         result=peer.work_once(notifier)
-    assert result['outcome']=='uncertain' and result['native_completed'] and result['delivery_withheld']
-    assert len(env.slack_api.posted)==posts
+    assert result['outcome']=='uncertain' and result['native_completed']
+    assert 'post_IO_context_drift' in result['verification_warnings']
+    assert len(env.slack_api.posted)==posts+1
+    assert 'UNVERIFIED / PARTIAL' in env.slack_api.posted[-1]['text']
     assert peer.queue.enqueue(request,'Synthetic scoped coding','git',oid='d'*40)=='duplicate'
 
 

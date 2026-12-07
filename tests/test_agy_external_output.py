@@ -150,6 +150,7 @@ def env(tmp_path, monkeypatch):
 
 def _install_fake_popen(monkeypatch, handler):
     seen = []
+    actual_popen = subprocess.Popen
 
     class FakeChild:
         pid = 4321
@@ -170,6 +171,10 @@ def _install_fake_popen(monkeypatch, handler):
             self.returncode = -9
 
     def fake_popen(argv, **kwargs):
+        # Native CLI streams are synthetic; Darwin's read-only inspection of
+        # the test process's real disposable locks must keep its real pipes.
+        if argv[0] == '/usr/sbin/lsof':
+            return actual_popen(argv, **kwargs)
         seen.append((list(argv), dict(kwargs)))
         out, err, rc = handler(list(argv), kwargs)
         return FakeChild(out, err, rc)

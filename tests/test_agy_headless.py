@@ -155,7 +155,8 @@ def test_post_claim_failure_is_not_replayed_and_independent_turn_progresses(back
         calls.append(kwargs['session'])
         return dict(outcome='uncertain', reason='fixture_timeout')
     backend.native.run = native
-    notifier = SimpleNamespace(notify=lambda event: pytest.fail('uncertain turn must not advertise a new ticket'))
+    events=[]
+    notifier = SimpleNamespace(notify=lambda event: events.append(event) or SimpleNamespace(to_dict=lambda:dict(status='sent')))
     with backend.own_worker():
         backend.queue.enqueue('one', 'one', 'slack_reply')
         assert backend.work_once(notifier)['outcome'] == 'uncertain'
@@ -163,6 +164,7 @@ def test_post_claim_failure_is_not_replayed_and_independent_turn_progresses(back
         backend.queue.enqueue('two', 'two', 'slack_reply')
         assert backend.work_once(notifier)['outcome'] == 'uncertain'
     assert calls == [backend.target.thread_id, backend.target.thread_id]
+    assert len(events)==2 and all('UNVERIFIED / PARTIAL' in e.message for e in events)
 
 
 def test_expired_native_input_is_retired_without_model_call(backend):
