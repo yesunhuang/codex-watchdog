@@ -100,6 +100,60 @@ def test_execution_preflight_is_not_an_output_delivery_gate(failed):
     assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
 
 
+@pytest.fixture
+def workspace_failure(failed,monkeypatch):
+    from codex_watchdog import antigravity_windows
+    from codex_watchdog.agy_native import sha
+    f=failed
+    # Synthetic sealed consent/provider identities; no real ACL or provider IO.
+    monkeypatch.setattr(antigravity_windows,'private_path',lambda path:True)
+    control=f.b.runtime.parent/'workspace-control';control.mkdir()
+    initial=dict(team_id='T0TEST0001',bot_user_id='U0BOT0001',scope='C0DEFAULT00',
+        channel='C0ORIGINAL1',human_ids=['UOWNER001','UOWNER002'])
+    raw=json.dumps(dict(owner=f.b.binding['owner'],provider=initial)).encode()
+    (control/'consent.json').write_bytes(raw)
+    f.b.binding['workspace_auto_acceptance']=dict(control=str(control),consent_sha256=sha(raw))
+    current=dict(initial,channel='C0PRIVATE01')
+    def authenticated(runtime,channel,*,require_private):
+        assert runtime==f.b.runtime and channel=='C0PRIVATE01' and require_private is True
+        return current.copy()
+    monkeypatch.setattr(agy_local_route,'provider_context',authenticated)
+    return SimpleNamespace(f=f,initial=initial,current=current)
+
+
+def test_human_rebound_workspace_route_keeps_sealed_provider_and_delivers_once(workspace_failure):
+    case=workspace_failure;f=case.f
+    assert case.initial['channel']!=case.current['channel']
+    with f.b.queue.transaction() as db:before=db.execute('SELECT * FROM work').fetchall()
+    assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
+    assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='duplicate'
+    assert len(f.events)==1 and f.events[0].relay_target==f.b.target
+    with f.b.queue.transaction() as db:assert db.execute('SELECT * FROM work').fetchall()==before
+
+
+@pytest.mark.parametrize('field',['team_id','bot_user_id','scope','human_ids','channel'])
+def test_workspace_route_rebind_does_not_relax_provider_identity(workspace_failure,field):
+    case=workspace_failure;f=case.f
+    case.current[field]=['UFOREIGN01'] if field=='human_ids' else 'FOREIGN'
+    result=notify_terminal_failure(f.b,f.seq,f.notifier)
+    assert result['status']=='withheld' and result['reason']=='headless_slack_workspace_authorized_provider_changed'
+    assert not f.events and not list((f.b.directory/'notifications').glob('*.claim.json'))
+
+
+@pytest.mark.parametrize('change',['missing','changed_after_authentication'])
+def test_workspace_rebound_route_still_refuses_missing_or_concurrent_destination(workspace_failure,monkeypatch,change):
+    f=workspace_failure.f
+    if change=='missing':
+        monkeypatch.setattr(SessionRoutes,'destination',lambda *a:None)
+    else:
+        channels=iter(['C0PRIVATE01','C0PRIVATE02'])
+        monkeypatch.setattr(SessionRoutes,'destination',lambda *a:next(channels))
+    result=notify_terminal_failure(f.b,f.seq,f.notifier)
+    assert result['status']=='withheld'
+    assert result['reason']==('headless_failure_authorized_route_required' if change=='missing' else 'headless_failure_current_route_changed')
+    assert not f.events and not list((f.b.directory/'notifications').glob('*.claim.json'))
+
+
 @pytest.mark.parametrize('tampered',[False,True])
 def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampered):
     from codex_watchdog.agy_native import sha
