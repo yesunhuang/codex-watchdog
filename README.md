@@ -49,6 +49,11 @@ replies, approvals and idle external wake remain unavailable; see the
 
 Opted-in Antigravity CLI sessions use one canonical workspace, native-worker, FIFO and Slack route/ticket lifecycle. Controlled text-only launches support Neon and Carbon; a new product-launched session receives its native conversation ID automatically. Genuine same-session human replies have been verified on Windows and macOS. Existing project tool policies require their own compatible qualification. See the [canonical CLI guide](docs/antigravity-canonical.md) and [capability matrix](docs/antigravity-parity.md).
 
+Qualified existing coding peers can retain their original conversation and project
+permissions through [first binding](docs/antigravity-existing-first-binding.md).
+Recoverable partial or unverified output follows the same authorized route with
+a visible warning; delivery and verified task completion are recorded separately.
+
 Read-only CLI observation discovers activity and configured model metadata. An arbitrary terminal's already-held TUI is not transparent answer capture or an executable reply route: its exact native owner, workspace and permissions must qualify first. See the [model-neutral observation guide](docs/antigravity-model-neutral.md). Candidate source, packaged release and installed host acceptance are separate; consult the [platform guide](docs/PLATFORM_SUPPORT.md).
 
 The core idea is simple: mature tools already solve their own jobs well. GitHub is
