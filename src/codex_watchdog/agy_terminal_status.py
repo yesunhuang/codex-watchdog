@@ -80,7 +80,10 @@ def notify_terminal_failure(backend, seq, notifier):
         else:
             raise AgentUnavailable('headless_failure_qualified_authority_required')
         context = provider_context(backend.runtime, channel, require_private=True)
-        if expected is not None and context != expected:
+        # Consent seals the provider/principals, while the canonical route may
+        # later move through an authorized human bind. Validate that current
+        # destination instead of treating the initial consent channel as fixed.
+        if expected is not None and context != dict(expected, channel=channel):
             raise AgentUnavailable('headless_slack_workspace_authorized_provider_changed')
         # A concurrent route/owner change must refuse before the durable send claim.
         if worker_owner(backend) != owner or routes.destination(backend.target) != channel:
