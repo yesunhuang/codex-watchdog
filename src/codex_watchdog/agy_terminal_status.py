@@ -7,6 +7,24 @@ from pathlib import Path
 
 from .agent_dispatch import AgentUnavailable
 from .agy_native import sha
+from .antigravity_windows import private_path
+
+
+def _read_capture(path):
+    from .antigravity_hook import safe_path, decode
+    from .antigravity_cursor import TranscriptFile
+    path=safe_path(path)
+    if not private_path(path) or not private_path(path.parent):
+        raise AgentUnavailable('headless_capture_owner_unverified')
+    # The shared stable reader caps each read at 300k, not the whole capture.
+    # Diagnostic JSON can encode the qualified 1-MiB native stream with escapes.
+    with TranscriptFile(path,max_read=300000) as file:
+        if not 0<file.size<=8388608:
+            raise AgentUnavailable('headless_capture_budget')
+        raw=b''.join(file.read(offset,min(300000,file.size-offset))
+                     for offset in range(0,file.size,300000))
+        file.stable()
+    return decode(raw,8388608)
 
 
 def notify_terminal_failure(backend, seq, notifier):
@@ -72,7 +90,7 @@ def notify_terminal_failure(backend, seq, notifier):
     capture=backend.directory/'diagnostic-captures'/(sha(row[0].encode())+'.json')
     if not result.get('delivery_text') and capture.exists():
         try:
-            value=read_json(capture,4194304)
+            value=_read_capture(capture)
             stdout=value['stdout'].encode('utf8');stderr=value['stderr'].encode('utf8')
             if (sha(stdout)!=result.get('stdout_sha256') or sha(stderr)!=result.get('stderr_sha256')
                     or value.get('native_process')!=result.get('native_process')

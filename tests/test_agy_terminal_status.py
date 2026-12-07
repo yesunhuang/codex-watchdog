@@ -12,6 +12,8 @@ from test_agy_headless import backend, synthetic_native_platform_boundary
 
 @pytest.fixture
 def failed(backend, monkeypatch):
+    from codex_watchdog import agy_terminal_status
+    monkeypatch.setattr(agy_terminal_status,'private_path',lambda path:True)
     backend.binding['tool_tier'] = 'fixture-reviewed-coding'
     monkeypatch.setattr(backend, '_check_paths', lambda: None)  # Synthetic grant; real drift is covered separately.
     monkeypatch.setattr(agy_workspace, 'require_native_acceptance', lambda b: None)
@@ -121,6 +123,13 @@ def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampe
     assert 'UNVERIFIED / PARTIAL' in body
     if tampered:assert 'Actual retained current-turn progress.' not in body and 'capture_unverified' in body
     else:assert 'Actual retained current-turn progress.' in body and 'print_timeout' in body
+
+
+def test_capture_reader_uses_bounded_chunks_beyond_legacy_state_limit(failed,tmp_path):
+    from codex_watchdog.agy_terminal_status import _read_capture
+    path=tmp_path/'capture.json'
+    path.write_text(json.dumps(dict(stdout='x'*400000)),encoding='utf8')
+    assert _read_capture(path)==dict(stdout='x'*400000)
 
 
 def test_explicit_failure_command_selects_one_sequence_without_native_work(failed,monkeypatch):
