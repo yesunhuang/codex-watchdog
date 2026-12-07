@@ -1,39 +1,40 @@
-# Codex WatchDog 3.4.1
+# Codex WatchDog 3.4.2
 
-Opted-in Antigravity CLI text sessions now use one canonical workspace consent,
-native owner, session catalog, FIFO, Slack route/ticket and completed-result
-pipeline. Controlled new sessions obtain their native UUID without manual
-conversation enrollment. Windows and macOS have real Neon/Carbon output and
-human same-UUID reply qualification, including same-workspace model isolation.
+Recoverable unverified or partial Gemini CLI output now reaches the same
+authorized Slack session with a prominent **UNVERIFIED / PARTIAL** warning.
+Execution confidence and delivery are recorded separately. Stderr, timeouts,
+failed tools, incomplete final-response evidence and post-run context drift
+produce grounded warnings instead of silence. Verified ordinary answers keep
+their existing presentation.
 
-An idle existing CLI conversation can also enter this lifecycle through an
-explicit, qualified existing-native migration. It preserves the original UUID,
-workspace, native request-review/sandbox policy, immutable qualification receipts
-and rollback backups. Activation verifies completed migration and current catalog
-state. Real macOS Carbon High output and an owner's same-UUID Slack reply have
-passed on the reviewed runtime. Effort evidence may come from the returned exact
-model catalog variant when the vendor does not return a separate effort field.
+The relay prefers actual assistant text, then bounded safe progress metadata,
+and sends a truthful notice when no readable text survives. Capture preserves
+partial output across pipe/deadline failure; long excerpts carry truncation
+labels and credentials are masked. One durable provider claim prevents duplicate
+or uncertain-send retries. Missing or foreign destinations remain refused, with
+no default-channel or email fallback. The explicit terminal-result command uses
+the same publisher without rerunning native work.
 
-The output-only prototype commands are retired as a separate relay mode.
-Explicit compatible consent migration retains its old state and backup; it does
-not replay previous output or import another session's permissions. Stable
-project Hook/MCP files participate in bounded content snapshots instead of
-failing merely because they exist. Native startup and existing tool authority
-still require their own qualification.
+Qualified existing Gemini CLI peers can enroll without inventing a predecessor
+binding. Enrollment preserves the original native UUID and reviewed project
+policy, creates the canonical catalog/FIFO binding, and leaves activation
+explicit. Existing-native Git peers may opt into a versioned, hash-pinned turn
+budget of 300–7200 seconds and up to 1 MiB of current-turn output. Ordinary peer
+and text defaults remain unchanged.
 
-This version preserves previous profiles, secure credential stores, exact
-routes/grants, one-shot four-parent/72-hour tickets and terminal uncertain
-claims. Its upgrade predecessor is public3.4.0. All affected frozen
-platform artifacts, embedded Windows icon, native host upgrades/rollback and
-privacy gates must pass before publication or deployment.
+Explicit workspace pause supports instruction-context drift while execution
+stays blocked until requalification. Legacy coding-grant updates accept a stale
+owner projection only after lifetime locks and exact process identity prove
+the prior owner has exited. First-binding and turn-budget guides are included
+on every platform.
 
-Arbitrary already-held terminal output capture is not established. Existing
-native policies require a compatible qualified adapter; an executable pin or
-root mismatch is not bypassed. The legacy original VS Code observer remains
-observation-only. Git wakes require a separately healthy read-only remote
-observation; text/Slack acceptance does not prove remote Git access. Linux managed
-CLI execution and generic reboot/logoff/pre-login
-persistence are not inferred from source tests or package availability.
+Existing secure stores, profiles, routes, grants, four-parent/72-hour tickets
+and terminal claims remain preserved. Upgrade predecessor: public 3.4.1.
+Windows x64, macOS ARM64 preview and Linux x64/ARM64 packages share one source.
+Current-user startup and recovery require explicit host configuration; package
+availability does not establish pre-login persistence, arbitrary terminal
+capture, original-editor attachment or Linux native Gemini execution.
 
 See the [canonical CLI guide](antigravity-canonical.md),
-[capability matrix](antigravity-parity.md) and [platform guide](PLATFORM_SUPPORT.md).
+[existing-peer enrollment](antigravity-existing-first-binding.md) and
+[turn-budget guide](antigravity-join-turn-budget.md).

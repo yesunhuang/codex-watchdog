@@ -74,7 +74,9 @@ def test_headless_bind_reply_restart_and_unbind_preserve_target_and_bot_grant(ba
     with restarted.own_worker():
         outcome=resumed.handle_message(event(41,40,channel=DEST,text='unbind'))
         assert outcome.status=='route_unbound'
-        assert routes.destination(restarted.target) is None and destination(restarted,resumed.thread_store)==DEFAULT
+        assert routes.destination(restarted.target) is None
+        with pytest.raises(ValueError,match='headless_authorized_destination_required'):
+            destination(restarted,resumed.thread_store)
         assert restarted.queue.summary()=={'queued':1}
     assert BotSessionAccess(resumed.thread_store,DEFAULT).principals(restarted.target.thread_id)==[BOT]
     assert len(resumed.thread_store.poll_mappings())<=4

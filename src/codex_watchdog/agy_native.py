@@ -237,9 +237,165 @@ def attempt_model_plan(selection_resolution):
     raise AgentUnavailable('headless_exact_attempt_model_required')
 
 
+MAX_DELIVERY_TEXT = 16384
+
+
+def recoverable_output(stdout, stderr, returncode, *, expected_session=None,
+                       expected_model=None, expected_effort=None, stdout_limit=262144):
+    """Extract bounded current-attempt prose independently of certification.
+
+    Only explicit assistant text and safe tool-activity metadata are eligible.
+    User inputs, parameters, system text, reasoning and raw JSON/config dumps
+    are never copied. A foreign UUID suppresses all recovered content.
+    """
+    warnings = []
+    def warn(value):
+        if value not in warnings:
+            warnings.append(value)
+    if stderr:
+        warn('stderr_present')
+        if b'print_timeout' in stderr.lower():
+            warn('print_timeout')
+    if returncode not in (0, None):
+        warn('nonzero_exit')
+    if len(stdout) > stdout_limit:
+        warn('output_truncated')
+    rows = []
+    lines = stdout[:min(stdout_limit, 1048576)].splitlines()
+    for line in lines[:MAX_NATIVE_EVENTS]:
+        if len(line) > 65536:
+            warn('parse_uncertain')
+            continue
+        try:
+            row = decode(line, 65536)
+            if not isinstance(row, dict):
+                raise ValueError()
+            rows.append(row)
+        except (ValueError, TypeError, RecursionError):
+            warn('parse_uncertain')
+    if not rows or len(lines) > MAX_NATIVE_EVENTS:
+        warn('parse_uncertain')
+    session = expected_session
+    if session is None:
+        for row in rows:
+            if row.get('event') == 'init':
+                candidate = row.get('conversation_id')
+                try:
+                    if str(uuid.UUID(candidate)) == candidate:
+                        session = candidate
+                except (ValueError, TypeError, AttributeError):
+                    pass
+                break
+    foreign = False
+    for row in rows:
+        values = [row.get('conversation_id')]
+        for key in ('step_update', 'result'):
+            value = row.get(key)
+            if isinstance(value, dict):
+                values.append(value.get('conversation_id'))
+        if session is not None and any(value is not None and value != session for value in values):
+            foreign = True
+    if foreign or session is None:
+        warn('foreign_session_output' if foreign else 'session_unconfirmed')
+        return dict(delivery_text='', delivery_kind='none', verification_warnings=warnings)
+    inputs = [row['step_update'].get('step_index') for row in rows
+              if row.get('event') == 'step_update' and isinstance(row.get('step_update'), dict)
+              and row['step_update'].get('step_type') == 'user_input'
+              and type(row['step_update'].get('step_index')) is int]
+    latest_input = max(inputs) if inputs else -1
+    final, chunks, progress, envelope = None, {}, [], {}
+    for row in rows:
+        if row.get('event') == 'init' and isinstance(row.get('init'), dict):
+            init = row['init']
+            if (not init.get('model') or expected_model is not None and init.get('model') != expected_model
+                    or expected_effort is not None and init.get('effort') is not None
+                    and str(init['effort']).strip().lower() != expected_effort):
+                warn('model_or_effort_unconfirmed')
+            if expected_model is None:
+                try:
+                    resolved_returned_model(init.get('model'))
+                except AgentUnavailable:
+                    warn('model_or_effort_unconfirmed')
+        elif row.get('event') == 'result' and isinstance(row.get('result'), dict):
+            value = row['result']
+            if value.get('status') in ('SUCCESS', 'ERROR', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'TIMEOUT', 'PARTIAL', 'UNKNOWN'):
+                envelope['native_status'] = value['status']
+            if value.get('finish_reason') in ('stop', 'end_turn', 'max_tokens', 'length', 'print_timeout',
+                    'timeout', 'deadline_exceeded', 'cancelled', 'interrupted', 'error', 'tool_error'):
+                envelope['native_finish_reason'] = value['finish_reason']
+            text = value.get('response')
+            if isinstance(text, str) and text.strip():
+                final = text
+            if value.get('status') != 'SUCCESS':
+                warn('native_status_not_success')
+            if value.get('error') or value.get('denied_actions'):
+                warn('tool_error_or_denial')
+            if value.get('finish_reason') in ('print_timeout', 'timeout', 'deadline_exceeded'):
+                warn(value['finish_reason'])
+        elif row.get('event') == 'step_update' and isinstance(row.get('step_update'), dict):
+            step = row['step_update']; index = step.get('step_index')
+            if type(index) is not int or index <= latest_input:
+                continue
+            if step.get('step_type') == 'agent_response' and not step.get('subagent_info'):
+                part = chunks.setdefault(index, dict(parts=[], snapshot=None))
+                if isinstance(step.get('text_delta'), str):
+                    part['parts'].append(step['text_delta'])
+                for key in ('text', 'content'):
+                    if isinstance(step.get(key), str):
+                        part['snapshot'] = step[key]
+            elif step.get('step_type') == 'tool':
+                info = step.get('tool_info')
+                if not isinstance(info, dict):
+                    warn('parse_uncertain')
+                    continue
+                name = step.get('tool_name', info.get('name', 'native_tool'))
+                name = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_.:/-]{0,127}', name) else 'native_tool'
+                status = str(info.get('status', step.get('state', 'observed'))).upper()
+                status = status if status in ('ACTIVE', 'DONE', 'ERROR', 'FAILED', 'DENIED', 'CANCELLED') else 'OBSERVED'
+                output = info.get('output', '')
+                denied = isinstance(output, str) and re.search(r'permission[_ ]denied|denied by policy|tool call (?:was )?denied|user denied', output, re.I)
+                exits = re.findall(r'(?:^|\r?\n)Command exited with code (-?\d+)\.?', output) if isinstance(output, str) else []
+                if (info.get('error') or info.get('denied') or step.get('error') or denied
+                        or status in ('ERROR', 'FAILED', 'DENIED', 'CANCELLED') or any(int(code) != 0 for code in exits)):
+                    warn('tool_error_or_denial')
+                if len(progress) < 16:
+                    progress.append('Tool ' + name + ': ' + status + (('; exit ' + exits[-1]) if exits else ''))
+    text = final
+    kind = 'assistant_text'
+    if text is None:
+        warn('missing_final_response')
+        text = '\n\n'.join(part['snapshot'] if part['snapshot'] is not None else ''.join(part['parts'])
+                            for _, part in sorted(chunks.items())).strip()
+        kind = 'progress'
+        if not text:
+            text = '\n'.join(progress)
+    if not text:
+        kind = 'none'
+        text = ''
+    # Explicitly label a bounded excerpt; do not silently truncate user content.
+    if len(text) > MAX_DELIVERY_TEXT:
+        text = text[:MAX_DELIVERY_TEXT - 44] + '\n[Truncated: bounded native-output excerpt]'
+        warn('output_truncated')
+    return dict(envelope, delivery_text=text, delivery_kind=kind, verification_warnings=warnings)
+
+
 def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
                   expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
-                  expected_effort=None):
+                  expected_effort=None, qualified_join_override=False):
+    result = _parse_verified_capture(stdout, stderr, returncode, expected_session=expected_session,
+        cwd=cwd, expected_permission_mode=expected_permission_mode, expected_model=expected_model,
+        allow_vendor_default=allow_vendor_default, expected_effort=expected_effort,
+        qualified_join_override=qualified_join_override)
+    result.update(recoverable_output(stdout, stderr, returncode, expected_session=expected_session,
+        expected_model=expected_model, expected_effort=expected_effort))
+    if result['outcome'] != 'completed' and not result['verification_warnings']:
+        result['verification_warnings'].append('parse_uncertain')
+    return result
+
+
+def _parse_verified_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
+                  expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
+                  expected_effort=None, qualified_join_override=False):
     """Fail the one action on any native error/tool/identity ambiguity."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
@@ -263,7 +419,12 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
             raise ValueError()
         init, result = rows[0]['init'], rows[-1]['result']
         returned_model = init.get('model')
-        if (expected_permission_mode not in ('strict','request-review')
+        # The default/text parser cannot opt itself into elevated native policy.
+        # Only the reviewed v3 Join adapter passes this explicit parsing context.
+        modes = ('strict', 'request-review', 'proceed-in-sandbox')
+        if qualified_join_override is True and not allow_vendor_default:
+            modes += ('always-proceed',)
+        if (expected_permission_mode not in modes
                 or init.get('permission_mode') != expected_permission_mode
                 or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
@@ -354,10 +515,16 @@ class AgyNative:
         if type(configuration_version) is not int or configuration_version not in (1,2,3):
             raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
         self.configuration_version = configuration_version
-        if not 1 <= timeout <= 300:
+        if not 1 <= timeout <= self._timeout_limit():
             raise ValueError('headless_deadline_invalid')
         self.timeout = timeout
         self.terminate_owned_child = True
+
+    def _timeout_limit(self):
+        return 300
+
+    def _stdout_limit(self):
+        return 262144
 
     def preflight(self):
         if (executable_hash(self.executable) != self.executable_sha256
@@ -442,6 +609,8 @@ class AgyNative:
         started = time.monotonic()
         buffers = {'stdout': bytearray(), 'stderr': bytearray()}
         failed = threading.Event()
+        output_limited = threading.Event()
+        deadline_exceeded = False
 
         def drain(name, pipe, limit):
             try:
@@ -450,6 +619,8 @@ class AgyNative:
                     if not data:
                         break
                     if len(buffers[name]) + len(data) > limit:
+                        buffers[name].extend(data[:max(0, limit-len(buffers[name]))])
+                        output_limited.set()
                         failed.set()
                         if self.terminate_owned_child:
                             break
@@ -459,7 +630,7 @@ class AgyNative:
                 failed.set()
 
         threads = [threading.Thread(target=drain, args=(name, getattr(child, name), limit), daemon=True)
-                   for name, limit in (('stdout', 262144), ('stderr', 65536))]
+                   for name, limit in (('stdout', self._stdout_limit()), ('stderr', 65536))]
         for thread in threads:
             thread.start()
         try:
@@ -479,7 +650,9 @@ class AgyNative:
             feeder = threading.Thread(target=feed, daemon=True)
             feeder.start()
             while child.poll() is None:
-                if failed.wait(0.02) or time.monotonic() - started >= self.timeout + 5:
+                expired = time.monotonic() - started >= self.timeout + 5
+                if failed.wait(0.02) or expired:
+                    deadline_exceeded = deadline_exceeded or expired
                     failed.set()
                     if self.terminate_owned_child:
                         child.kill()  # Only this owned child handle.
@@ -491,13 +664,29 @@ class AgyNative:
             feeder.join(timeout=1)
             for thread in threads:
                 thread.join(timeout=1)
-            if failed.is_set() or feeder.is_alive() or any(thread.is_alive() for thread in threads):
-                return dict(outcome='uncertain', reason='native_pipe_or_deadline',
-                            conversation_id=session, automatic_retry=False)
+            stdout, stderr = bytes(buffers['stdout']), bytes(buffers['stderr'])
+            capture_failed = False
             if capture_sink is not None:
-                capture_sink(dict(stdout=bytes(buffers['stdout']).decode('utf8', errors='replace'),
-                    stderr=bytes(buffers['stderr']).decode('utf8', errors='replace'),
-                    returncode=child.returncode, native_process=identity))
+                try:
+                    capture_sink(dict(stdout=stdout.decode('utf8', errors='replace'),
+                        stderr=stderr.decode('utf8', errors='replace'),
+                        returncode=child.returncode, native_process=identity))
+                except Exception:
+                    # Optional private diagnostics must not erase current output.
+                    capture_failed = True
+            if failed.is_set() or feeder.is_alive() or any(thread.is_alive() for thread in threads):
+                result = dict(outcome='uncertain', reason='native_pipe_or_deadline',
+                    conversation_id=session, automatic_retry=False, returncode=child.returncode,
+                    stdout_bytes=len(stdout), stderr_bytes=len(stderr), stdout_sha256=sha(stdout),
+                    stderr_sha256=sha(stderr), native_process=identity)
+                result.update(recoverable_output(stdout, stderr, child.returncode, expected_session=session,
+                    expected_model=expected_model, stdout_limit=self._stdout_limit()))
+                result['verification_warnings'].append('deadline_exceeded' if deadline_exceeded else 'native_pipe_or_output_limit')
+                if output_limited.is_set():
+                    result['verification_warnings'].append('output_truncated')
+                if capture_failed:
+                    result['verification_warnings'].append('diagnostic_capture_unavailable')
+                return result
             if allow_vendor_default:
                 result = self.parse_result(bytes(buffers['stdout']),bytes(buffers['stderr']),child.returncode,session,
                     expected_model=expected_model,allow_vendor_default=True)
@@ -513,6 +702,8 @@ class AgyNative:
                     from .agy_session_selection import infer_effort_from_model
                     result['returned_effort'] = infer_effort_from_model(result.get('model'))
             result['native_process'] = identity
+            if capture_failed:
+                result.setdefault('verification_warnings', []).append('diagnostic_capture_unavailable')
             return result
         finally:
             if child.poll() is None:

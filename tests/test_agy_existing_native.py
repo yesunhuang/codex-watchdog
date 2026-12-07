@@ -540,7 +540,7 @@ def test_existing_native_in_place_migration_preserves_identity_history_and_execu
     assert 'QUALIFIED_SMOKE_ACK' in smoke_post['text']
     assert view.MANAGED_REPLY_NOTICE in smoke_post['text']
 
-    # Contradictory init.effort ('low') and unexpected tool event both stay terminal uncertain with zero Slack post!
+    # Execution stays uncertain; recoverable output is delivered with a warning.
     _install_fake_popen(
         monkeypatch,
         lambda argv, kw: (
@@ -554,7 +554,8 @@ def test_existing_native_in_place_migration_preserves_identity_history_and_execu
         model='gemini-4-carbon-high', effort='high', conversation=cid,
         vendor_database=env.db_path, provider_api=env.slack_api,
     )
-    assert bad_effort['status'] == 'uncertain' and len(env.slack_api.posted) == 2
+    assert bad_effort['status'] == 'uncertain' and len(env.slack_api.posted) == 3
+    assert 'UNVERIFIED / PARTIAL' in env.slack_api.posted[-1]['text'] and 'Bad effort' in env.slack_api.posted[-1]['text']
 
     _install_fake_popen(
         monkeypatch,
@@ -569,7 +570,8 @@ def test_existing_native_in_place_migration_preserves_identity_history_and_execu
         model='gemini-4-carbon-high', effort='high', conversation=cid,
         vendor_database=env.db_path, provider_api=env.slack_api,
     )
-    assert bad_tool['status'] == 'uncertain' and len(env.slack_api.posted) == 2
+    assert bad_tool['status'] == 'uncertain' and len(env.slack_api.posted) == 4
+    assert 'UNVERIFIED / PARTIAL' in env.slack_api.posted[-1]['text']
 
     # Authorized human Slack reply on the smoke ticket routes back into the SAME qualified UUID!
     _install_fake_popen(
@@ -611,11 +613,11 @@ def test_existing_native_in_place_migration_preserves_identity_history_and_execu
         reply_res = migrated_backend.work_once(reply_notifier)
     assert reply_res['outcome'] == 'completed'
     assert reply_res['effort_evidence'] == 'native-init-field'
-    assert len(env.slack_api.posted) == 3
-    assert 'HUMAN_REPLY_ACK' in env.slack_api.posted[2]['text']
+    assert len(env.slack_api.posted) == 5
+    assert 'HUMAN_REPLY_ACK' in env.slack_api.posted[4]['text']
 
 
-def test_existing_native_artifact_drift_before_admission_and_after_io_withholds_cleanly(qualified_env, monkeypatch):
+def test_existing_native_artifact_drift_blocks_admission_but_warns_after_io(qualified_env, monkeypatch):
     env = qualified_env
     cid = str(uuid.uuid4())
     rec, notifier = _enroll_strict_existing(env, cid, monkeypatch)
@@ -645,7 +647,7 @@ def test_existing_native_artifact_drift_before_admission_and_after_io_withholds_
         )
     assert not (env.control / 'requests' / (agy_native.sha(req_drift.encode()) + '.claim.json')).exists()
 
-    # 2. Restore artifact, then mutate it DURING native IO -> terminal uncertain/withheld, zero Slack post!
+    # 2. Post-IO execution drift warns while the independent exact route remains valid.
     bundle.service.write_bytes(original_service)
     _install_fake_popen(
         monkeypatch,
@@ -667,9 +669,11 @@ def test_existing_native_artifact_drift_before_admission_and_after_io_withholds_
         res = backend.work_once(notifier)
     assert res['outcome'] == 'uncertain'
     assert res['native_completed'] is True
-    assert res['delivery_withheld'] is True
-    assert res['delivery_withheld_reason'] == 'headless_existing_native_artifact_untrusted'
-    assert len(env.slack_api.posted) == 1
+    assert 'post_IO_context_drift' in res['verification_warnings']
+    assert res['verification_warning_reason'] == 'headless_existing_native_artifact_untrusted'
+    assert len(env.slack_api.posted) == 2
+    assert 'UNVERIFIED / PARTIAL' in env.slack_api.posted[-1]['text']
+    assert 'Completed before drift' in env.slack_api.posted[-1]['text']
     assert backend.queue.summary() == {'completed': 1, 'uncertain': 1}
     assert backend.queue.enqueue(mid_id, 'Mid-turn drift', 'slack_reply') == 'duplicate'
 

@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 
 from .agent_dispatch import AgentDispatcher, AgentUnavailable
-from .agy_headless import HeadlessBackend, initialize
+from .agy_headless import HeadlessBackend, initialize, tool_policy_label
 from .agy_native import AgyNative, customization_snapshot, MODEL, child_environment
 from .antigravity_windows import signed_by
 from .models import utc_now
@@ -60,6 +60,26 @@ def lifecycle(backend, notifier):
 
 
 def _lifecycle(backend, notifier):
+    if backend.binding.get('enrollment') == 'existing-qualified-native':
+        # First binding itself has no native completion. Do not manufacture a
+        # Hello/reply invitation before a real canonical native result exists.
+        # This notification-only gate never blocks Git/FIFO/native work.
+        with backend.queue.transaction() as db:
+            row = db.execute("SELECT receipt FROM work INDEXED BY pending_fifo "
+                             "WHERE state='completed' ORDER BY seq DESC LIMIT 1").fetchone()
+        try:
+            result = json.loads(row[0]) if row else {}
+        except (ValueError, TypeError):
+            result = {}
+        from .agy_native import sha
+        response = result.get('response')
+        if (result.get('outcome') != 'completed' or result.get('target') != backend.target.to_dict()
+                or result.get('conversation_id') != backend.target.thread_id
+                or result.get('model') != backend.binding['model']
+                or not isinstance(response, str) or not response.strip()
+                or sha(response.encode()) != result.get('response_sha256')
+                or not isinstance(result.get('native_process'), dict)):
+            return dict(status='awaiting_first_native_completion', notifications=())
     from .session_lifecycle import SessionLifecycle
     workspace = SimpleNamespace(session_id=backend.target.thread_id, workspace_id=backend.target.workspace_id,
         execution_locality='process_local', repo_root=Path(backend.binding['workspace']),
@@ -131,7 +151,7 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
                     dict(schema_version=1, agent_kind='agy-headless', target=backend.target.to_dict(),
                          owner=backend.worker, observed_at=utc_now(), native_busy=backend.busy,
                          executable_reply=True, original_gui_attach=False,
-                         tool_policy=backend.binding.get('tool_tier','inline-text-only')))
+                         tool_policy=tool_policy_label(backend.binding)))
                 if once:
                     break
                 backend.stop.wait(poll_seconds)
@@ -175,7 +195,7 @@ def run(args):
             else:
                 binding = initialize(args.runtime, args.workspace, native, version=version.stdout.decode('utf8').strip())
             result = dict(status='bound', target=binding['target'], model=MODEL,
-                          original_gui_attach=False, tool_policy=binding.get('tool_tier','inline-text-only'),
+                          original_gui_attach=False, tool_policy=tool_policy_label(binding),
                           enrollment=binding.get('enrollment','new-explicit'))
             from .agy_catalog import register, reason
             try:
@@ -244,6 +264,10 @@ def run(args):
                 InstructionStore._atomic_json(backend.directory / 'stop-request.json',
                     dict(schema_version=1, target=backend.target.to_dict(), worker_epoch=owner['worker_epoch']))
                 result = dict(status='stop_requested', target=backend.target.to_dict())
+            elif args.command == 'agy-headless-notify-failure':
+                from .agy_automanage import _canonical_notifier
+                from .agy_terminal_status import notify_terminal_failure
+                result = notify_terminal_failure(backend, args.seq, _canonical_notifier(backend))
             elif args.command == 'agy-headless-activate':
                 # Explicit operator activity; restart/polling never refreshes TTL.
                 backend._check_paths()

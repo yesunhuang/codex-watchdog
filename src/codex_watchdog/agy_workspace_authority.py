@@ -335,8 +335,18 @@ def enable_text_only(
 
 
 def disable(control):
-    control=safe_path(control);consent(control,enabled=False)
+    control=safe_path(control)
     with FileLock(control/'control.lock'):
+        try:
+            consent(control,enabled=False)
+        except AgentUnavailable:
+            # Pausing is a reduction of authority. A changed startup context
+            # must not trap a sealed existing-native control in enabled state
+            # and make its normal qualified successor impossible to apply.
+            # Verify original owner/root/catalog/transaction without granting
+            # execution under the drifted context.
+            from .agy_existing_native import verify_pause_authority
+            verify_pause_authority(control)
         path=control/'enabled.json';before=read_json(path,4096)
         if before.get('enabled') is False:return dict(status='already_disabled')
         backup=control/'enabled.before-disable.json'
@@ -351,7 +361,7 @@ def require(backend,*,enabled=True):
     if not isinstance(marker,dict):raise AgentUnavailable('headless_workspace_auto_acceptance_missing')
     control=safe_path(marker['control']);value=consent(control,enabled=enabled)
     if value.get('schema_version')==3:
-        from .agy_existing_native import BINDING_SCHEMA_VERSION,verify_native_policy_pins,verify_completed_migration
+        from .agy_existing_native import BINDING_SCHEMA_VERSION,verify_native_policy_pins,verify_control_binding
         if (value.get('mode')!='existing-native'
                 or sha((control/'consent.json').read_bytes())!=marker.get('consent_sha256')
                 or backend.binding.get('schema_version')!=BINDING_SCHEMA_VERSION
@@ -379,7 +389,7 @@ def require(backend,*,enabled=True):
             workspace_context_sha256=value['workspace_context_sha256'],
         )
         if enabled:
-            verify_completed_migration(control, value)
+            verify_control_binding(control, value)
         return dict(authority='explicit-workspace-existing-native-opt-in',mode='existing-native',
             consent_id=value['consent_id'],qualified_conversation_id=value['qualified_conversation_id'])
     if value.get('schema_version')==2:

@@ -11,6 +11,11 @@ Check the installed `--version` and command `--help` first. Candidate source,
 packaged release and an accepted running host are separate states. The release
 notes and host acceptance determine what is actually deployed.
 
+The unreleased candidate also supports a
+[zero-turn first binding for an already-existing qualified coding peer](antigravity-existing-first-binding.md).
+It preserves original native identity/policy and uses this same catalog, FIFO,
+worker and routing lifecycle. It does not perform native or human acceptance.
+
 ## Configure one trusted workspace
 
 Use the existing authenticated official CLI, current-user private runtime and
@@ -106,6 +111,22 @@ later independent inputs can progress when current ownership permits them.
 Changing the payload under the same request ID refuses instead of replaying it.
 
 ## Compatibility and migration
+
+Qualified canonical workers deliver actual recoverable uncertain/partial output
+through the same authenticated private Slack route, prominently labeled
+`UNVERIFIED / PARTIAL — native run not confirmed complete`. Verification and
+delivery are separate. Stderr, timeout, incomplete final responses, tool failures,
+missing model/effort evidence and post-IO execution drift downgrade confidence
+instead of silencing the current result. Actual assistant text is preferred;
+safe progress metadata is labeled as progress. No readable retained output
+produces a truthful warning notice. Bounded excerpts carry an explicit
+truncation label and common credential masking. A send is durably claimed once
+and is never automatically retried. An operator may
+request the status of one exact historical terminal sequence with
+`agy-headless-notify-failure --seq <number>` using that target's runtime. This
+does not invoke the model, change the FIFO result, reopen old tickets or scan
+history. Missing, changed or unauthenticated routes withhold the status and
+return a local refusal; they never fall back to a default channel.
 
 Saved profiles, secure stores, existing bindings, grants, routes and claims keep
 their scope across upgrades. A legacy output-only prototype consent can be

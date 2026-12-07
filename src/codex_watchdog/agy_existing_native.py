@@ -1,6 +1,7 @@
 """Closed data-only qualification and in-place migration for one existing native CLI profile.
 
-Preserves an existing qualified session's literal request-review + sandbox settings
+Preserves an existing qualified session's literal policy, including an explicitly
+reviewed per-session Join override,
 through the single canonical WatchDog lifecycle (HeadlessBackend / HeadlessQueue /
 SessionRoutes / EnvironmentNotifier) without importing host/broker code, injecting
 native factories, or weakening default strict text-only consents.
@@ -126,6 +127,7 @@ NATIVE_PROFILE_ALLOWED_KEYS = frozenset((
     'effort_encoding',
     'policy',
     'policy_sha256',
+    'capabilities',
 ))
 
 
@@ -207,7 +209,7 @@ def _read_pinned_json(path, expected_sha256, *, err='headless_existing_native_ar
     return resolved, value
 
 
-def _validate_policy_object(policy, policy_sha256):
+def _validate_policy_object(policy, policy_sha256, *, version=1):
     if (not isinstance(policy, dict) or set(policy) != {
             'agentMode', 'toolPermission', 'allowNonWorkspaceAccess',
             'useG1Credits', 'enableTerminalSandbox', 'permissions'}):
@@ -218,10 +220,17 @@ def _validate_policy_object(policy, policy_sha256):
         raise AgentUnavailable('headless_existing_native_policy_invalid') from None
     if len(raw) > MAX_POLICY_BYTES or sha(raw) != _digest(policy_sha256, 'headless_existing_native_policy_invalid'):
         raise AgentUnavailable('headless_existing_native_policy_invalid')
-    if (policy.get('agentMode') != '' or policy.get('toolPermission') != 'request-review'
-            or policy.get('allowNonWorkspaceAccess') is not False
-            or policy.get('useG1Credits') is not False
-            or policy.get('enableTerminalSandbox') is not True):
+    if (version not in (1, 2, 3) or policy.get('useG1Credits') is not False
+            or (policy.get('enableTerminalSandbox') is not True if version != 3
+                else type(policy.get('enableTerminalSandbox')) is not bool)
+            or type(policy.get('allowNonWorkspaceAccess')) is not bool
+            or (version == 1 and (policy.get('agentMode') != ''
+                or policy.get('toolPermission') != 'request-review'
+                or policy.get('allowNonWorkspaceAccess') is not False))
+            or (version == 2 and (policy.get('agentMode') not in ('', 'auto', 'accept-edits')
+                or policy.get('toolPermission') not in ('request-review', 'proceed-in-sandbox')))
+            or (version == 3 and (policy.get('agentMode') not in ('', 'accept-edits')
+                or policy.get('toolPermission') != 'always-proceed'))):
         raise AgentUnavailable('headless_existing_native_policy_invalid')
     permissions = policy.get('permissions')
     if not isinstance(permissions, dict) or set(permissions) != {'allow', 'ask', 'deny'}:
@@ -245,20 +254,53 @@ def _validate_catalog_mapping(model, effort, entry, catalog_sha256):
         raise AgentUnavailable('headless_existing_native_effort_mapping_invalid')
 
 
+def _pending_successor_git(backend, *, successor):
+    """Read the single coalescing Git slot, without changing work or git_seen."""
+    with backend.queue.transaction() as db:
+        rows = db.execute("SELECT seq,input_id,source,prompt,payload_sha256,oid,state,admitted,attempted,receipt "
+            "FROM work INDEXED BY pending_fifo WHERE state='queued' ORDER BY seq LIMIT 2").fetchall()
+        if not rows:
+            return rows
+        prior = backend.binding.get('native_policy', {})
+        if (not successor or prior.get('schema_version') not in (2, 3)
+                or prior.get('capabilities', {}).get('git_wake') is not True):
+            raise AgentUnavailable('headless_migration_requires_no_queued_work')
+        if len(rows) != 1 or rows[0][2] != 'git':
+            raise AgentUnavailable('headless_migration_requires_no_queued_work')
+        seq, input_id, source, prompt, fingerprint, oid, state, admitted, attempted, receipt = rows[0]
+        if (not isinstance(oid, str) or len(oid) not in (40, 64)
+                or any(ch not in '0123456789abcdef' for ch in oid)
+                or input_id != backend.queue.git_input_id(oid)
+                or not isinstance(prompt, str) or not 0 < len(prompt.encode('utf8')) <= 32768
+                or fingerprint != sha(encoded(dict(target=backend.target.to_dict(),
+                    input_id=input_id, source=source, prompt=prompt, oid=oid)).encode())
+                or attempted is not None or receipt is not None
+                or db.execute('SELECT disposition FROM git_seen WHERE oid=?', (oid,)).fetchone() != ('queued',)):
+            raise AgentUnavailable('headless_migration_pending_git_unverified')
+        return rows
+
+
 def validate_native_policy(native_policy):
     """Validate the closed data-only native_policy subdocument (no disk IO)."""
-    if not isinstance(native_policy, dict) or set(native_policy) != NATIVE_POLICY_KEYS:
+    if not isinstance(native_policy, dict):
+        raise AgentUnavailable('headless_existing_native_policy_schema_invalid')
+    version = native_policy.get('schema_version')
+    expected_keys = NATIVE_POLICY_KEYS | ({'capabilities'} if version in (2, 3) else set())
+    if set(native_policy) != expected_keys:
         raise AgentUnavailable('headless_existing_native_policy_schema_invalid')
     if (type(native_policy.get('schema_version')) is not int
-            or native_policy['schema_version'] != NATIVE_POLICY_SCHEMA_VERSION):
+            or version not in (1, 2, 3)):
         raise AgentUnavailable('headless_existing_native_policy_schema_invalid')
     exact_uuid(native_policy.get('qualification_id'))
     exact_uuid(native_policy.get('conversation_id'))
     model, effort = validate_selection(native_policy.get('model'), native_policy.get('effort'))
     exact_attempt_model(model)
     if (native_policy.get('effort_encoding') != 'model-id'
-            or native_policy.get('expected_permission_mode') != 'request-review'
-            or native_policy.get('sandbox') is not True):
+            or native_policy.get('expected_permission_mode') not in (
+                ('request-review',) if version == 1 else ('always-proceed',) if version == 3
+                else ('request-review', 'proceed-in-sandbox'))
+            or (native_policy.get('sandbox') is not True if version != 3
+                else type(native_policy.get('sandbox')) is not bool)):
         raise AgentUnavailable('headless_existing_native_policy_schema_invalid')
     _validate_catalog_mapping(
         model, effort, native_policy.get('model_catalog_entry'), native_policy.get('model_catalog_sha256')
@@ -280,7 +322,15 @@ def validate_native_policy(native_policy):
         if not isinstance(path_str, str) or not path_str or not Path(path_str).is_absolute():
             raise AgentUnavailable('headless_existing_native_policy_schema_invalid')
         _digest(digest, 'headless_existing_native_policy_schema_invalid')
-    _validate_policy_object(native_policy.get('policy'), native_policy.get('policy_sha256'))
+    _validate_policy_object(native_policy.get('policy'), native_policy.get('policy_sha256'), version=version)
+    if version in (2, 3):
+        from .agy_join_result import capabilities
+        capabilities(native_policy.get('capabilities'))
+        if native_policy['expected_permission_mode'] != native_policy['policy']['toolPermission']:
+            raise AgentUnavailable('headless_existing_native_permission_mode_mismatch')
+        if version == 3 and (native_policy['sandbox'] != native_policy['policy']['enableTerminalSandbox']
+                or native_policy['capabilities']['git_wake'] is not True):
+            raise AgentUnavailable('headless_existing_native_override_invalid')
     return native_policy
 
 
@@ -331,8 +381,15 @@ def load_completed_application(
             or safe_path(Path(app_qual_path)) != qual_path):
         raise AgentUnavailable('headless_existing_native_qualification_mismatch')
 
+    profile_version = qual.get('native_profile', {}).get('schema_version') if isinstance(qual.get('native_profile'), dict) else None
+    required_checks = REQUIRED_HOST_CHECKS
+    if type(profile_version) is int and profile_version in (2, 3):
+        required_checks = ('exact_native_preflight', 'signed_image', 'native_FLOCK_free',
+                           'postimage_readback', 'native_policy_reviewed', 'startup_guard_reviewed')
+        if profile_version == 3:
+            required_checks += ('session_override_reviewed',)
     checks = app.get('actual_checks')
-    if not isinstance(checks, dict) or any(checks.get(name) is not True for name in REQUIRED_HOST_CHECKS):
+    if not isinstance(checks, dict) or any(checks.get(name) is not True for name in required_checks):
         raise AgentUnavailable('headless_existing_native_host_checks_incomplete')
     if 'canonical_migration' in checks and type(checks['canonical_migration']) is not bool:
         raise AgentUnavailable('headless_existing_native_host_checks_incomplete')
@@ -385,15 +442,21 @@ def load_completed_application(
 
     profile = qual.get('native_profile')
     if (not isinstance(profile, dict) or not set(profile).issubset(NATIVE_PROFILE_ALLOWED_KEYS)
-            or type(profile.get('schema_version')) is not int or profile['schema_version'] != 1
-            or profile.get('expected_permission_mode') != 'request-review'
-            or profile.get('sandbox') is not True
+            or type(profile.get('schema_version')) is not int or profile['schema_version'] not in (1, 2, 3)
+            or profile.get('expected_permission_mode') not in (
+                ('request-review',) if profile.get('schema_version') == 1 else ('always-proceed',)
+                if profile.get('schema_version') == 3 else ('request-review', 'proceed-in-sandbox'))
+            or (profile.get('sandbox') is not True if profile.get('schema_version') != 3
+                else type(profile.get('sandbox')) is not bool)
             or profile.get('effort_encoding') != 'model-id'):
         raise AgentUnavailable('headless_existing_native_profile_invalid')
-    policy_obj = _validate_policy_object(profile.get('policy'), profile.get('policy_sha256'))
+    version = profile['schema_version']
+    policy_obj = _validate_policy_object(profile.get('policy'), profile.get('policy_sha256'), version=version)
+    if version == 1 and 'capabilities' in profile:
+        raise AgentUnavailable('headless_existing_native_profile_invalid')
 
     native_policy = dict(
-        schema_version=NATIVE_POLICY_SCHEMA_VERSION,
+        schema_version=version,
         qualification_id=qual_id,
         qualification_path=str(qual_path),
         qualification_sha256=qualification_sha256,
@@ -407,13 +470,16 @@ def load_completed_application(
         effort_encoding='model-id',
         model_catalog_entry=qual['model_catalog_entry'],
         model_catalog_sha256=qual['model_catalog_sha256'],
-        expected_permission_mode='request-review',
-        sandbox=True,
+        expected_permission_mode=profile['expected_permission_mode'],
+        sandbox=profile['sandbox'],
         policy=policy_obj,
         policy_sha256=profile['policy_sha256'],
         conversation_id=cid,
         authorization_reference=auth_ref,
     )
+    if version in (2, 3):
+        from .agy_join_result import capabilities
+        native_policy['capabilities'] = capabilities(profile.get('capabilities'))
     return validate_native_policy(native_policy)
 
 
@@ -462,6 +528,7 @@ class ExistingNativeQualified(AgyNative):
         timeout=120,
         vendor_database=None,
     ):
+        self.native_policy = copy.deepcopy(validate_native_policy(native_policy))
         super().__init__(
             executable,
             executable_sha256,
@@ -472,8 +539,15 @@ class ExistingNativeQualified(AgyNative):
         )
         self.expected_workspace_identity = dict(expected_workspace_identity)
         self.expected_context_sha256 = expected_context_sha256
-        self.native_policy = copy.deepcopy(validate_native_policy(native_policy))
         self.vendor_database = vendor_database
+
+    def _timeout_limit(self):
+        from .agy_join_result import native_turn_timeout
+        return native_turn_timeout(self.native_policy)
+
+    def _stdout_limit(self):
+        from .agy_join_result import native_stdout_limit
+        return native_stdout_limit(self.native_policy)
 
     def context_preflight(self):
         checked = safe_path(self.cwd)
@@ -497,8 +571,21 @@ class ExistingNativeQualified(AgyNative):
         return copy.deepcopy(self.native_policy['policy'])
 
     def extra_cli_args(self):
-        # Preserve qualified native sandboxing and omit --effort for model-id effort encoding.
-        return ['--sandbox'] if self.native_policy.get('sandbox') is True else []
+        # Session-only --settings carries the literal sandbox/mode policy. Never
+        # force --sandbox on for an explicitly qualified sandbox-disabled v3.
+        args = ['--sandbox'] if self.native_policy.get('sandbox') is True else []
+        mode = self.native_policy['policy']['agentMode']
+        if mode:
+            args += ['--mode', mode]
+        return args
+
+    def environment(self):
+        value = super().environment()
+        if self.native_policy.get('schema_version') in (2, 3) and self.native_policy['capabilities']['git_wake']:
+            # Existing authentication stays in place. A detached peer must report
+            # missing access instead of opening a login/credential terminal.
+            value.update(GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='Never')
+        return value
 
     def check_session(self, session):
         if session != self.native_policy['conversation_id']:
@@ -508,6 +595,11 @@ class ExistingNativeQualified(AgyNative):
     def parse_result(self, stdout, stderr, returncode, session, *, expected_model=None, allow_vendor_default=False):
         if allow_vendor_default or expected_model != self.native_policy['model']:
             raise AgentUnavailable('headless_existing_native_model_not_authorized')
+        if self.native_policy.get('schema_version') in (2, 3):
+            from .agy_join_result import parse_join_capture
+            return parse_join_capture(stdout, stderr, returncode, native_policy=self.native_policy,
+                expected_session=session, cwd=self.cwd, expected_model=expected_model,
+                expected_effort=self.native_policy['effort'])
         return parse_capture(
             stdout,
             stderr,
@@ -542,8 +634,14 @@ def qualify_existing_session(
     if not private_path(control):
         raise AgentUnavailable('headless_workspace_authority_untrusted')
     cid = exact_uuid(conversation)
-    old_consent = consent(control, enabled=False)
-    if old_consent.get('schema_version') != 2 or old_consent.get('mode') != 'text-only':
+    # A host-qualified policy successor can intentionally change pinned startup
+    # artifacts. Verify its old canonical transaction and exact binding lineage,
+    # then validate the new completed host receipt; do not require obsolete host
+    # postimages to masquerade as still current.
+    raw_consent = read_json(control / 'consent.json', 32768)
+    successor = raw_consent.get('schema_version') == 3 and raw_consent.get('mode') == 'existing-native'
+    old_consent = raw_consent if successor else consent(control, enabled=False)
+    if not successor and (old_consent.get('schema_version') != 2 or old_consent.get('mode') != 'text-only'):
         raise AgentUnavailable('headless_migration_requires_text_only_control')
 
     enabled_path = control / 'enabled.json'
@@ -553,7 +651,8 @@ def qualify_existing_session(
 
     target_runtime = safe_path(control / 'targets' / cid)
     backend = HeadlessBackend(target_runtime)
-    if backend.binding.get('schema_version') != 3 or backend.binding.get('text_only_consented') is not True:
+    if (backend.binding.get('schema_version') != (4 if successor else 3)
+            or backend.binding.get('text_only_consented') is not (False if successor else True)):
         raise AgentUnavailable('headless_migration_requires_strict_text_target')
     if backend.target.thread_id != cid:
         raise AgentUnavailable('headless_existing_native_uuid_mismatch')
@@ -580,12 +679,21 @@ def qualify_existing_session(
         if read_json(enabled_path, 4096).get('enabled') is not False:
             raise AgentUnavailable('headless_migration_requires_paused_control')
         backend._check_paths()
+        if successor:
+            if (read_json(control / 'consent.json', 32768) != old_consent
+                    or old_consent.get('owner') != owner_identity()
+                    or old_consent.get('root') != directory_identity(Path(backend.binding['workspace']))
+                    or old_consent.get('qualified_conversation_id') != cid
+                    or read_json(enabled_path, 4096).get('consent_sha256') != sha((control / 'consent.json').read_bytes())
+                    or backend.binding['workspace_auto_acceptance'] != dict(
+                        control=str(control), consent_sha256=sha((control / 'consent.json').read_bytes()))):
+                raise AgentUnavailable('headless_policy_successor_source_changed')
+            verify_control_binding(control, old_consent)
         if backend._current_child_busy() or agy_presence.busy(cid):
             raise AgentUnavailable('headless_native_conversation_already_open')
         # Historical attempted/uncertain/completed rows remain terminal and never gate migration;
         # only active queued work blocks in-place transition.
-        if backend.queue.has_pending():
-            raise AgentUnavailable('headless_migration_requires_no_queued_work')
+        pending_git = _pending_successor_git(backend, successor=successor)
         from .agy_catalog import readonly_database
         with readonly_database(control / 'sessions.sqlite3') as db:
             other = db.execute(
@@ -610,6 +718,11 @@ def qualify_existing_session(
             configuration_sha256=cfg_sha,
             workspace_context_sha256=ctx_sha,
         )
+        if successor and (native_policy['schema_version'] not in (2, 3)
+                or native_policy['predecessor_sha256'] != sha(backend.binding_path.read_bytes())):
+            raise AgentUnavailable('headless_policy_successor_binding_lineage_required')
+        if pending_git and native_policy.get('capabilities', {}).get('git_wake') is not True:
+            raise AgentUnavailable('headless_migration_pending_git_requires_peer')
 
         # Verify route continuity (never mutates routes or unrelated stores).
         routes = SessionRoutes(SlackPollingThreadStore(backend.runtime), scope=old_consent['provider']['scope'])
@@ -672,7 +785,7 @@ def qualify_existing_session(
             native_policy=native_policy,
             migration=dict(
                 transaction_id=tx_id,
-                from_schema_version=2,
+                from_schema_version=old_consent['schema_version'],
                 preimage_consent_sha256=preimage_sha['consent'],
                 migrated_at=now,
             ),
@@ -703,11 +816,12 @@ def qualify_existing_session(
             workspace_auto_acceptance=dict(control=str(control), consent_sha256=new_consent_sha),
             migration=dict(
                 transaction_id=tx_id,
-                from_schema_version=3,
+                from_schema_version=backend.binding['schema_version'],
                 preimage_binding_sha256=preimage_sha['binding'],
                 migrated_at=now,
             ),
         )
+        new_binding.pop('initial_binding', None)
         new_binding_bytes = (json.dumps(new_binding, indent=2, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
         postimage_sha = dict(
             consent=new_consent_sha,
@@ -754,6 +868,8 @@ def qualify_existing_session(
         reloaded.native.preflight()
         reloaded.native.check_session(cid)
         reserve_session(reloaded.binding)
+        if _pending_successor_git(reloaded, successor=True) != pending_git:
+            raise AgentUnavailable('headless_migration_pending_git_changed')
 
         receipt = dict(
             schema_version=1,
@@ -761,6 +877,8 @@ def qualify_existing_session(
             status='canonical_migration_completed_paused',
             canonical_migration=True,
             control_remains_paused=True,
+            preserved_pending_git=[dict(seq=row[0], input_id=row[1], payload_sha256=row[4], oid=row[5])
+                                   for row in pending_git],
             conversation_id=cid,
             target=reloaded.target.to_dict(),
             runtime=str(target_runtime),
@@ -837,8 +955,37 @@ def verify_completed_migration(control, value):
         raise AgentUnavailable(error) from None
 
 
+def verify_control_binding(control, value):
+    """Keep first enrollment distinct from a migration of existing authority."""
+    if 'initial_binding' in value:
+        from .agy_existing_binding import verify_first_binding
+        return verify_first_binding(control, value)
+    return verify_completed_migration(control, value)
+
+
+def verify_pause_authority(control):
+    """Verify sealed existing authority for a safe pause, never execution."""
+    control = safe_path(control)
+    if not private_path(control):
+        raise AgentUnavailable('headless_workspace_authority_untrusted')
+    value = read_json(control / 'consent.json', 32768)
+    if (value.get('schema_version') != CONSENT_SCHEMA_VERSION or value.get('mode') != 'existing-native'
+            or value.get('owner') != owner_identity()):
+        raise AgentUnavailable('headless_existing_native_pause_authority_invalid')
+    cid = exact_uuid(value.get('qualified_conversation_id'))
+    backend = HeadlessBackend(control / 'targets' / cid)
+    backend._check_paths()
+    if (backend.target.thread_id != cid
+            or value.get('root') != directory_identity(Path(backend.binding['workspace']))
+            or backend.binding.get('workspace_auto_acceptance') != dict(
+                control=str(control), consent_sha256=sha((control / 'consent.json').read_bytes()))
+            or read_json(control / 'enabled.json',4096).get('consent_sha256') != sha((control / 'consent.json').read_bytes())):
+        raise AgentUnavailable('headless_existing_native_pause_authority_invalid')
+    verify_control_binding(control, value)
+
+
 def activate_existing_native_control(control, *, clock=time.time):
-    """Explicitly unpause an already-migrated schema3 existing-native control after operator verification."""
+    """Unpause a fully recorded first-bound or migrated existing-native control."""
     from .agy_workspace_authority import consent
 
     control = safe_path(control)
@@ -847,7 +994,7 @@ def activate_existing_native_control(control, *, clock=time.time):
         raise AgentUnavailable('headless_existing_native_consent_required')
     with FileLock(control / 'control.lock'):
         value = consent(control, enabled=False)
-        verify_completed_migration(control, value)
+        verify_control_binding(control, value)
         path = control / 'enabled.json'
         state = read_json(path, 4096)
         expected_sha = sha((control / 'consent.json').read_bytes())

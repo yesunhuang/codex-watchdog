@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from .agy_native import MODEL,sha,MAX_NATIVE_EVENTS
+from .agy_native import MODEL,sha,MAX_NATIVE_EVENTS,recoverable_output
 from .agent_dispatch import AgentUnavailable
 from .antigravity_hook import decode,safe_path
 
@@ -26,6 +26,14 @@ def runner_proof(output):
 
 
 def parse_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
+    result = _parse_verified_capture(stdout,stderr,returncode,expected_session=expected_session,cwd=cwd,grant=grant)
+    result.update(recoverable_output(stdout,stderr,returncode,expected_session=expected_session,expected_model=MODEL))
+    if result['outcome'] != 'completed' and not result['verification_warnings']:
+        result['verification_warnings'].append('parse_uncertain')
+    return result
+
+
+def _parse_verified_capture(stdout,stderr,returncode,*,expected_session,cwd,grant):
     from .agy_workspace import command,CONTEXT_FILES
     base=dict(outcome='uncertain',stdout_sha256=sha(stdout),stderr_sha256=sha(stderr),
               stdout_bytes=len(stdout),stderr_bytes=len(stderr),returncode=returncode)

@@ -610,7 +610,10 @@ def launch_managed_session(
 
 
 class WorkspaceObserver:
-    def __init__(self,control):
+    def __init__(self,control,*,diagnostic_capture=False):
+        if type(diagnostic_capture) is not bool:
+            raise ValueError('headless_diagnostic_capture_flag_invalid')
+        self.diagnostic_capture=diagnostic_capture
         self.control=safe_path(control);self.stop=threading.Event();self.jobs={};self.workers={};self.provider_retry_after=0
 
     def _activate(self,value,cid,item):
@@ -624,6 +627,7 @@ class WorkspaceObserver:
     def _worker(self,cid,item):
         from .agy_commands import services,monitor
         backend=HeadlessBackend(Path(item['runtime']))
+        backend.diagnostic_capture=self.diagnostic_capture
         self.workers[cid]['backend']=backend
         try:
             notifier,relay,poller=services(backend)

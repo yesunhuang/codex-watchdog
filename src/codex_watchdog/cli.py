@@ -171,6 +171,23 @@ def build_parser() -> argparse.ArgumentParser:
     auto_prompt.add_argument('--prompt-file',type=_path)
     auto_launch.add_argument('--timeout',type=int,default=120)
     auto_launch.add_argument('--vendor-db',type=_path)
+    auto_bind=commands.add_parser('agy-workspace-bind-existing',
+        help='first bind one unregistered host-qualified native peer, paused and without a model turn')
+    auto_bind.add_argument('--workspace',type=_path,required=True)
+    auto_bind.add_argument('--conversation',type=_thread_id,required=True)
+    auto_bind.add_argument('--model',required=True)
+    auto_bind.add_argument('--effort',required=True)
+    auto_bind.add_argument('--executable',type=_path,required=True)
+    auto_bind.add_argument('--qualification-file',type=_path,required=True)
+    auto_bind.add_argument('--qualification-sha256',required=True)
+    auto_bind.add_argument('--application-file',type=_path,required=True)
+    auto_bind.add_argument('--application-sha256',required=True)
+    auto_bind.add_argument('--channel',required=True)
+    auto_bind.add_argument('--authorization-reference',required=True)
+    auto_bind.add_argument('--request-id',type=_thread_id,required=True)
+    auto_bind.add_argument('--cli-version',default='unknown')
+    auto_bind.add_argument('--vendor-db',type=_path)
+    auto_bind.add_argument('--registry',type=_path)
     auto_qualify=commands.add_parser('agy-workspace-qualify-existing',
         help='in-place migrate one paused enrolled UUID to a pinned existing-native policy profile')
     auto_qualify.add_argument('--conversation',type=_thread_id)
@@ -182,25 +199,29 @@ def build_parser() -> argparse.ArgumentParser:
     auto_qualify.add_argument('--vendor-db',type=_path)
     auto_qualify.add_argument('--registry',type=_path)
     auto_qualify.add_argument('--activate-control',action='store_true',
-        help='explicitly unpause an already-migrated schema3 existing-native control')
+        help='explicitly unpause a fully recorded existing-native control')
     auto_qualify.add_argument('--rollback-transaction',type=_thread_id,
         help='CAS roll back a paused/interrupted qualification transaction by UUID')
     for name in ('agy-workspace-disable','agy-workspace-status','agy-workspace-run'):
         auto=commands.add_parser(name,help='opt-in workspace discovery; never selects the latest conversation')
         if name=='agy-workspace-run':
             auto.add_argument('--once',action='store_true')
+            auto.add_argument('--diagnostic-capture',action='store_true',help='retain bounded owner-private native streams for acceptance')
             auto.add_argument('--poll-seconds',type=float,default=3)
     agy_relink=commands.add_parser('agy-headless-relink-native',help='relocate identical approved CLI bytes under a stopped owner; never re-pin')
     agy_relink.add_argument('--executable',type=_path,required=True)
     agy_relink.add_argument('--registry',type=_path)
     for name in ('agy-headless-status', 'agy-headless-show', 'agy-headless-list', 'agy-headless-register',
                  'agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return', 'agy-headless-config-status',
-                 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):
+                 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run', 'agy-headless-notify-failure'):
         agy = commands.add_parser(name, help='separate opt-in headless backend; never attaches to a GUI')
         if name in ('agy-headless-register', 'agy-headless-list'):
             agy.add_argument('--registry', type=_path)
         if name=='agy-headless-config-status':
             agy.add_argument('--snapshot-version',type=int,choices=(1,2,3),default=2)
+        if name == 'agy-headless-notify-failure':
+            agy.add_argument('--seq', type=int, required=True,
+                help='one exact terminal uncertain FIFO sequence; status only, never rerun native input')
         if name == 'agy-headless-list':
             agy.add_argument('--after', default='')
             agy.add_argument('--limit', type=int, default=20)

@@ -841,7 +841,7 @@ def test_owned_source_controller_drift_never_sends_or_replays(canonical_env, mon
     assert len(calls) == 1 and env.slack_api.posted == []
 
 
-def test_context_changed_during_reply_withholds_result_and_keeps_attempt_terminal(canonical_env, monkeypatch):
+def test_context_changed_during_reply_warns_and_keeps_attempt_terminal(canonical_env, monkeypatch):
     env = canonical_env
     _enable_text_fixture(env)
     cid = str(uuid.uuid4())
@@ -872,10 +872,14 @@ def test_context_changed_during_reply_withholds_result_and_keeps_attempt_termina
     assert work_result['outcome'] == 'uncertain'
     assert work_result['native_outcome'] == 'completed'
     assert work_result['native_completed'] is True
-    assert work_result['delivery_withheld'] is True
-    assert work_result['delivery_withheld_reason'] == 'external_output_workspace_context_changed'
+    assert work_result['verification_warning_reason'] == 'headless_workspace_authority_changed'
+    assert 'post_IO_context_drift' in work_result['verification_warnings']
+    assert work_result['notification']['status'] == 'sent'
     assert work_result['automatic_retry'] is False
-    assert len(env.slack_api.posted) == 1
+    assert len(env.slack_api.posted) == 2
+    warning = env.slack_api.posted[-1]
+    assert warning['channel'] == 'C0PRIVATE01'
+    assert 'UNVERIFIED / PARTIAL' in warning['text'] and 'Native ACK' in warning['text']
     assert backend.queue.summary() == {'completed': 1, 'uncertain': 1}
     assert backend.queue.take() is None
     assert (backend.directory / 'native-attempts' / (agy_native.sha(reply_id.encode()) + '.claim.json')).exists()
@@ -890,7 +894,7 @@ def test_context_changed_during_reply_withholds_result_and_keeps_attempt_termina
         next_result = backend.work_once(notifiers[0])
     assert next_result['outcome'] == 'completed'
     assert next_result['input_id'] == next_id
-    assert len(env.slack_api.posted) == 2
+    assert len(env.slack_api.posted) == 3
     assert backend.queue.summary() == {'completed': 2, 'uncertain': 1}
 
 
@@ -975,7 +979,7 @@ def test_existing_launch_fails_before_claim_when_live_worker_or_pending_fifo_exi
     assert not (env.control / 'requests' / (agy_native.sha(req_mismatch.encode()) + '.receipt.json')).exists()
 
 
-def test_schema3_post_io_disable_and_route_removal_finish_uncertain_withheld_and_allow_later_progress(
+def test_schema3_post_io_disable_warns_but_route_removal_refuses_delivery_and_allows_later_progress(
     canonical_env, monkeypatch
 ):
     env = canonical_env
@@ -1000,7 +1004,7 @@ def test_schema3_post_io_disable_and_route_removal_finish_uncertain_withheld_and
     backend.native.vendor_database = env.db_path
     base_run = backend.native.run
 
-    # A. Workspace disabled mid-turn -> terminal uncertain/withheld, zero Slack send, queue finished cleanly.
+    # A. Execution disabled mid-turn: warn on the still-authorized route, preserving terminal uncertainty.
     def disable_mid_turn(*args, **kwargs):
         out = base_run(*args, **kwargs)
         authority.disable(env.control)
@@ -1013,10 +1017,14 @@ def test_schema3_post_io_disable_and_route_removal_finish_uncertain_withheld_and
     assert res_disable['outcome'] == 'uncertain'
     assert res_disable['native_outcome'] == 'completed'
     assert res_disable['native_completed'] is True
-    assert res_disable['delivery_withheld'] is True
-    assert res_disable['delivery_withheld_reason'] == 'headless_workspace_auto_disabled'
+    assert res_disable['verification_warning_reason'] == 'headless_workspace_auto_disabled'
+    assert 'post_IO_context_drift' in res_disable['verification_warnings']
+    assert res_disable['notification']['status'] == 'sent'
     assert res_disable['automatic_retry'] is False
-    assert len(env.slack_api.posted) == 1
+    assert len(env.slack_api.posted) == 2
+    warning = env.slack_api.posted[-1]
+    assert warning['channel'] == 'C0PRIVATE01'
+    assert 'UNVERIFIED / PARTIAL' in warning['text'] and 'Native completed ACK' in warning['text']
     assert backend.queue.summary() == {'completed': 1, 'uncertain': 1}
     assert (backend.directory / 'native-attempts' / (agy_native.sha(id_disable.encode()) + '.claim.json')).exists()
     assert backend.queue.enqueue(id_disable, 'Reply before disable', 'slack_reply') == 'duplicate'
@@ -1034,9 +1042,9 @@ def test_schema3_post_io_disable_and_route_removal_finish_uncertain_withheld_and
         assert backend.queue.enqueue(id_after_reenable, 'After re-enable', 'slack_reply') == 'enqueued'
         res_ok = backend.work_once(notifiers[0])
     assert res_ok['outcome'] == 'completed' and res_ok['input_id'] == id_after_reenable
-    assert len(env.slack_api.posted) == 2
+    assert len(env.slack_api.posted) == 3
 
-    # B. Authorized Slack route removed mid-turn -> terminal uncertain/withheld, zero Slack send, queue finished cleanly.
+    # B. Recipient route removed mid-turn: preserve native completion and separately refuse delivery.
     def remove_route_mid_turn(*args, **kwargs):
         out = base_run(*args, **kwargs)
         monkeypatch.setattr(SessionRoutes, 'destination', lambda self, target: None)
@@ -1046,13 +1054,16 @@ def test_schema3_post_io_disable_and_route_removal_finish_uncertain_withheld_and
     with backend.own_worker():
         assert backend.queue.enqueue(id_route, 'Reply before route loss', 'slack_reply') == 'enqueued'
         res_route = backend.work_once(notifiers[0])
-    assert res_route['outcome'] == 'uncertain'
-    assert res_route['native_outcome'] == 'completed'
-    assert res_route['native_completed'] is True
-    assert res_route['delivery_withheld'] is True
-    assert res_route['delivery_withheld_reason'] == 'headless_completed_result_requires_authorized_route'
-    assert len(env.slack_api.posted) == 2
-    assert backend.queue.summary() == {'completed': 2, 'uncertain': 2}
+    assert res_route['outcome'] == 'completed'
+    assert res_route['notification']['status'] == 'delivery_failed'
+    assert res_route['notification']['error_type'] == 'ValueError'
+    assert res_route['notification']['automatic_retry'] is False
+    assert len(env.slack_api.posted) == 3
+    assert backend.queue.summary() == {'completed': 3, 'uncertain': 1}
+    claim = backend.directory / 'notifications' / (agy_native.sha(id_route.encode()) + '.claim.json')
+    assert claim.exists()
+    assert json.loads(claim.with_name(claim.name.replace('.claim.', '.receipt.')).read_text()) == res_route['notification']
+    assert backend.queue.enqueue(id_route, 'Reply before route loss', 'slack_reply') == 'duplicate'
     assert backend.queue.take() is None
 
 

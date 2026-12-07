@@ -77,7 +77,8 @@ def test_expected_headless_diagnostic_requires_the_exact_real_permission_denial(
         with pytest.raises(AgentUnavailable):module.negative(case,backend,expected)
 
 
-def test_stopped_grant_update_preserves_target_queue_and_backup_then_is_idempotent(backend,grant,monkeypatch):
+@pytest.mark.parametrize('owner_state',['stopped','running'])
+def test_stopped_grant_update_preserves_target_queue_and_backup_then_is_idempotent(backend,grant,monkeypatch,owner_state):
     monkeypatch.setattr(module,'os',SimpleNamespace(name='nt',fsync=os.fsync))
     grant['policy_version']=2
     backend.binding.update(schema_version=2,configuration_snapshot_version=2,cli_version='1.5.22',
@@ -89,7 +90,7 @@ def test_stopped_grant_update_preserves_target_queue_and_backup_then_is_idempote
     monkeypatch.setattr(agy_catalog,'vendor_session',lambda *args:dict(idle=True))
     monkeypatch.setattr(agy_presence,'busy',lambda *args:False)
     monkeypatch.setattr(module,'process_identity',lambda pid:(_ for _ in ()).throw(AgentUnavailable('headless_process_unavailable')))
-    owner=dict(target=backend.target.to_dict(),owner=backend.binding['owner'],state='stopped',process=dict(pid=54321,birth='old'))
+    owner=dict(target=backend.target.to_dict(),owner=backend.binding['owner'],state=owner_state,process=dict(pid=54321,birth='old'))
     InstructionStore._atomic_json(backend.directory/'owner.json',owner)
     backend.queue.enqueue('retained','pending text','slack_reply')
     target=backend.target.to_dict();before=backend.binding_path.read_bytes();queue=backend.queue.path.read_bytes()
@@ -117,6 +118,24 @@ def test_live_worker_blocks_grant_update_before_any_write(backend,grant,monkeypa
     monkeypatch.setattr(agy_workspace,'WorkspaceNative',lambda *args,**kwargs:backend.native)
     with backend.own_worker():
         with pytest.raises(Exception):module.update(backend,dict(grant,policy_version=2),{})
+    assert not (backend.directory/'coding-grant-update.claim.json').exists()
+
+
+@pytest.mark.parametrize('owner_state',['stopped','running'])
+def test_grant_update_refuses_actual_live_owner_even_if_projection_says_stopped(backend,grant,monkeypatch,owner_state):
+    monkeypatch.setattr(module,'read_json',lambda path,limit:json.loads(Path(path).read_text('utf8')))
+    monkeypatch.setattr(agy_workspace,'WorkspaceNative',lambda *args,**kwargs:backend.native)
+    backend.binding.update(schema_version=2,configuration_snapshot_version=2,cli_version='1.5.22',
+        tool_tier=agy_workspace.TIER,workspace_grant=grant)
+    InstructionStore._atomic_json(backend.binding_path,backend.binding)
+    process=dict(pid=54321,birth='exact-live-owner')
+    InstructionStore._atomic_json(backend.directory/'owner.json',dict(target=backend.target.to_dict(),
+        owner=backend.binding['owner'],state=owner_state,process=process))
+    monkeypatch.setattr(module,'process_identity',lambda pid:process)
+    before=backend.binding_path.read_bytes()
+    with pytest.raises(AgentUnavailable,match='previous_worker_still_live'):
+        module.update(backend,dict(grant,policy_version=2),{})
+    assert backend.binding_path.read_bytes()==before
     assert not (backend.directory/'coding-grant-update.claim.json').exists()
 
 

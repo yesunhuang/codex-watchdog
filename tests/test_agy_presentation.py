@@ -130,18 +130,17 @@ def test_result_and_activation_use_bound_header_after_restart(backend,event_type
     assert event.relay_target.to_dict()==original_target and backend.binding_path.read_bytes()==before
 
 
-def test_no_private_header_on_webhook_unbound_or_notification_only(backend):
+def test_managed_outputs_refuse_webhook_unbound_or_notification_only(backend):
     event=notification(backend)
-    regular=notifier(backend)._slack_message(event)[2]['text']
+    with pytest.raises(ValueError,match='authorized_destination_required'):
+        notifier(backend)._slack_message(event)
     webhook=EnvironmentNotifier(backend.runtime,NotificationConfig(slack_webhook_url='https://example.invalid/secret'))
-    webhook_text=webhook._slack_message(event)[2]['text']
     receiver,_=bind(backend)
     config=NotificationConfig(slack_bot_token='xoxb-fixture',slack_channel_id=DEFAULT)
     notify_only=EnvironmentNotifier(backend.runtime,config,slack_thread_store=receiver.thread_store)
-    for text in (regular,webhook_text,notify_only._slack_message(event)[2]['text']):
-        assert 'Workspace: agy-headless:' in text and 'Root: withheld' in text
-        assert 'Native cwd (separate):' not in text
-        assert str(backend.native.cwd) not in text
+    for sender in (webhook,notify_only):
+        with pytest.raises(ValueError,match='authenticated_slack_route_required'):
+            sender._slack_message(event)
 
 
 def test_two_same_host_sessions_do_not_reuse_metadata(backend):

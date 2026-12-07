@@ -1,5 +1,144 @@
 # Existing-Native Qualification Data Schema (Portable v1)
 
+For an original coding peer with no WatchDog binding, the candidate's
+[`agy-workspace-bind-existing` first-binding path](antigravity-existing-first-binding.md)
+uses the same host qualification contract without a model call or strict-text
+surrogate. It publishes a versioned first-binding record and remains paused.
+The migration/successor path below continues to apply to already-bound targets.
+
+## Native peer profile v2 — 3.4.2 source candidate
+
+The outer qualification/application files remain schema1. A reviewed Join
+profile may select `native_profile.schema_version: 2` with the same literal
+policy keys, model, effort and identity pins, plus:
+
+```json
+"capabilities": {
+  "git_wake": true,
+  "native_tools": ["view_file", "write_to_file", "run_command"]
+}
+```
+
+These exact native tool names describe the host-qualified official protocol;
+they are not new command/path grants. Preserve the actual peer's approved
+native file/shell/Git/MCP/build rights. The literal vendor policy still enforces
+permissions and deny/ask/allow priority. Use the names actually verified on the
+host, including required MCP tools; do not copy another Agent's capabilities.
+Longer scientific turns can opt into a versioned, pinned
+[`turn_budget`](antigravity-join-turn-budget.md) of at most two hours. Existing
+peer/text deadlines remain unchanged without that explicit host qualification.
+`agentMode` accepts the verified native default, `auto` or `accept-edits`;
+`toolPermission` accepts request-review or proceed-in-sandbox. Sandbox stays
+enabled, credit overage disabled, and outside-workspace scope remains an explicit
+boolean in the owner-reviewed policy. `expected_permission_mode` must equal
+that literal toolPermission. The adapter passes the selected native `--mode`.
+
+For qualified peer Git wakes, the source candidate includes the validated
+`repo_root` alongside branch/upstream/OIDs/topology in the queued metadata. The
+native instruction anchors AGENTS/progress reads and repository file operations
+to that root and requests `git -C <repo_root>`. Existing source-identity checks
+still refuse a changed root; queued tips still coalesce through the same FIFO.
+This supplies targeting context, adds no permission and does not establish a
+repair for a native sandbox denial. Existing workers retain their pinned source.
+
+The shared candidate also provides Windows-specific Git execution guidance for
+qualified Git peers whose capabilities include `run_command`. When the actual
+Windows tool declaration supports `BypassSandbox`, the peer can select that
+argument for an already-approved literal Git command covered by its pinned
+`command`/`unsandboxed` policy. Choose the permitted route before the first
+command when sandboxed Git metadata/network access is known to fail. This is
+native execution guidance, not a new command grant or a schema migration.
+Other platforms keep their existing prompt; never copy a Windows argument into
+a Mac tool declaration that rejects it. Native ask/deny precedence, exact root,
+profile pins and strict failed-tool validation remain authoritative. A real
+successful fetch/publication and canonical result are required for acceptance;
+an offline allow-rule match alone is insufficient.
+
+Profile2 requires completed host checks `exact_native_preflight`, `signed_image`,
+`native_FLOCK_free`, `postimage_readback`, `native_policy_reviewed` and
+`startup_guard_reviewed`. A reviewed authorized policy/guard successor does not
+mislabel changed bytes as unchanged. Profile1 retains its existing strict
+unchanged-policy/guard checks and zero-tool result contract.
+
+The same `agy-workspace-qualify-existing` command accepts a paused schema3
+existing-native control/binding4 as a policy successor. The completed new
+qualification must pin an immutable `predecessor` snapshot whose SHA256 equals
+the complete current binding preimage, and use profile2. Old canonical migration,
+catalog and enabled-state hashes are checked under exclusive lifetime/control/
+admission locks. The new completed host qualification replaces obsolete host
+artifact pins without pretending those old postimages are still current.
+An unrelated, changed or missing binding lineage refuses before a new intent.
+UUID, generation, runtime, FIFO, routes and all terminal claims are preserved.
+The successor takes fresh exclusive backups, stays paused and requires explicit
+activation; existing CAS rollback preserves preimages. Host artifact rollback,
+if needed, remains the qualified host operator's corresponding transaction.
+
+This is source-candidate support, not a claim that immutable installed3.4.1 or
+any independently supervised worker has changed. Full original-project native
+Git-wake/publication/Slack and frozen-release gates remain pending.
+
+The real Windows/macOS original-peer trials reached canonical Git FIFO and
+native tools. Windows published its scoped checkpoint; Mac's sandboxed fetch
+failed. Both actual accounts rejected requested `auto`, then returned partial
+300-second print-timeout output without a final answer or completed Slack
+result. Those attempts remain terminal uncertain. A later compatible Windows
+summary completed with a genuine mapped Slack return but no new publication;
+its separate coding retest is pending. The Mac's sole approved compatible-mode
+retest still failed Git metadata access and a read, without publication or a
+completed answer; its worker is paused. Neither full Join chain passed. Keep
+evidence from distinct turns separate. A policy successor or the root-context
+correction is not native acceptance; help output alone does not prove effective
+account availability. Initial fetch forms must be authorized before the upstream
+task is readable.
+
+## Native peer override v3 — explicit per-session qualification
+
+The source candidate accepts `native_profile.schema_version: 3` only for a
+reviewed Git-capable Join peer with `expected_permission_mode: "always-proceed"`.
+Its literal `policy.toolPermission` must also be `"always-proceed"`. `sandbox`
+is an explicit boolean and must equal `policy.enableTerminalSandbox`; disabled
+sandboxing is never inferred. `agentMode` is the native default (`""`) or
+`"accept-edits"`; `"auto"` is excluded because it enables sandboxing implicitly.
+Credit overage remains disabled. Existing v1/v2 policy and sandbox rules are
+unchanged; changing their version number cannot silently admit these settings.
+
+The outer qualification/application files still bind the exact original UUID,
+workspace identity/context, owner, executable/configuration hashes, model and
+authorization reference. In addition to v2 host checks, v3 requires a genuine
+`actual_checks.session_override_reviewed: true` host receipt naming the applicable
+owner authority. This is not a global setting or a new grant to another session.
+The operator must keep the override within the authorized task and lifetime.
+
+The adapter sends the literal policy through session-only `--settings`; it omits
+`--sandbox` for a qualified disabled-sandbox profile. It does not require the
+separate `--dangerously-skip-permissions` flag. The returned init must actually
+report `always-proceed`, with the original UUID/model/root and verified tool
+results. A settings request is not proof of effective OS access. See the vendor
+[CLI reference](https://antigravity.google/docs/cli/reference/) and
+[sandbox behavior](https://antigravity.google/docs/sandbox/?tab=cli).
+
+Use the existing paused, exclusive, full-binding-predecessor successor workflow
+for v2 -> v3 and v3 -> normal v2 restoration. All FIFO/terminal history and routes
+remain. Failed/paused migration rollback retains its strict preimage/postimage
+CAS checks. After activation has changed the enable receipt, restore normal
+policy with a newly qualified successor rather than bypassing rollback CAS.
+No automatic test retry or permanent elevation of other workers is implied.
+
+An already-qualified Git peer's paused successor may retain its single canonical,
+unattempted queued Git slot. Qualification verifies the original target-derived
+input ID, payload fingerprint, OID and indexed `git_seen=queued` record, then
+checks the same rows again after migration. It changes neither that waiting
+payload nor the Git baseline, terminal history or handoff hold. The new profile
+must retain qualified Git capability. Initial text migration, non-Git queued
+work and live native/custody conflicts remain fenced. Checks read at most two
+queued rows through the pending FIFO index and one exact Git-seen key, independent
+of terminal history size.
+
+Keep the standard handoff hold across worker restart until the observer has
+coalesced any newly authorized current tip; use canonical return to release
+claims afterward. Never manually take, retire, drop or reinsert waiting work to
+make qualification succeed.
+
 This closed, data-only schema defines the operator inputs and canonical migration
 receipt for `codex-watchdog --runtime <control> agy-workspace-qualify-existing`.
 All examples below use placeholders only. WatchDog validates data files and live
@@ -174,8 +313,11 @@ Unknown settings and boolean schema-version aliases are refused.
   discovery and other UUIDs fail closed (`headless_workspace_existing_native_uuid_mismatch`).
 - Native argv passes `--sandbox`, `--model <exact>`, `--conversation <exact>`,
   `--settings <literal-policy>`, `--disable-slash-commands`, and omits `--effort`
-  for `effort_encoding: "model-id"`.
-- Stream parsing enforces `expected_permission_mode: "request-review"`, exact UUID,
-  exact cwd, exact returned model, zero tool events, and rejects contradictory
-  `init.effort` (reporting `effort_evidence: "returned-model-catalog-variant"` when
-  no native effort field is emitted).
+  for `effort_encoding: "model-id"`. Profile2 passes its qualified nonempty
+  `--mode` value explicitly.
+- Stream parsing enforces the qualified permission mode, exact UUID/cwd/model
+  and current turn, and rejects contradictory `init.effort`. Profile1 retains
+  its zero-tool contract. Profile2 accepts only bounded qualified tool events;
+  command results need a recognized terminal exit0 and denied, unfinished or
+  nonzero actions remain uncertain. Native diagnostics, partial timeout or a
+  missing final answer never become a completed Slack result.

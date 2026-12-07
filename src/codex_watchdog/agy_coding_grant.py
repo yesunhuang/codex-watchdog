@@ -211,7 +211,10 @@ def update(backend,grant,evidence):
             if receipt['evidence_sha256']!=sha(encoded(evidence).encode()):raise AgentUnavailable('headless_workspace_evidence_changed')
             return dict(status='grant_already_updated',target=backend.target.to_dict(),previous_binding_sha256=receipt['previous_binding_sha256'])
         owner=read_json(backend.directory/'owner.json',8192)
-        if (owner.get('state')!='stopped' or owner.get('target')!=backend.target.to_dict()
+        # A logoff/crash can leave a running projection after the real owner
+        # has exited. The held lifetime locks and exact PID/birth check below
+        # decide liveness; never require editing historical JSON to recover.
+        if (owner.get('state') not in ('stopped','running') or owner.get('target')!=backend.target.to_dict()
                 or owner.get('owner')!=backend.binding['owner']):
             raise AgentUnavailable('headless_workspace_worker_must_be_stopped')
         try:
