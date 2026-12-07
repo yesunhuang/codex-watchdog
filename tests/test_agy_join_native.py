@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+import re
 import sqlite3
 from types import SimpleNamespace
 import uuid
@@ -541,10 +542,19 @@ def queue_snapshot(peer):
 
 
 @pytest.mark.parametrize('historical_count', [0, 10000])
+@pytest.mark.parametrize('plan_spelling', ['native', 'old_sqlite'])
 def test_paused_successor_preserves_unattempted_git_and_handoff_then_coalesces_current_tip(
-        qualified_env, monkeypatch, historical_count):
+        qualified_env, monkeypatch, historical_count, plan_spelling):
     env = qualified_env
     monkeypatch.setattr(handoff, 'busy', lambda cid: False)
+    # This synthetic migration/FIFO fixture already replaces native/ACL proof.
+    # Keep OS resource sampling synthetic too, as test_agy_handoff.controls does;
+    # real holder/SID checks belong to catalog/native ownership tests. Still
+    # require this instance's actual held worker/custody lifetime locks.
+    def fixture_worker_owner(backend):
+        assert backend.worker is not None and backend._owns_lifetime(backend.worker)
+        return backend.worker
+    monkeypatch.setattr(handoff, 'worker_owner', fixture_worker_owner)
     cid = str(uuid.uuid4())
     rec, notifier = _enroll_strict_existing(env, cid, monkeypatch)
     authority.disable(env.control)
@@ -597,7 +607,11 @@ def test_paused_successor_preserves_unattempted_git_and_handoff_then_coalesces_c
     with switched.queue.transaction() as db:
         plan = db.execute("EXPLAIN QUERY PLAN SELECT seq FROM work INDEXED BY pending_fifo "
             "WHERE state='queued' ORDER BY seq LIMIT 2").fetchall()
-    assert any('SEARCH work USING' in row[-1] and 'pending_fifo' in row[-1] for row in plan)
+    assert len(plan) == 1
+    detail = plan[0][-1]
+    if plan_spelling == 'old_sqlite':
+        detail = detail.replace('SEARCH work ', 'SEARCH TABLE work ', 1)
+    assert re.fullmatch(r'SEARCH (?:TABLE )?work USING (?:COVERING )?INDEX pending_fifo \(state=\?\)', detail)
 
 
 @pytest.mark.parametrize('problem', ['slack_reply', 'bootstrap', 'attempted_stamp',
