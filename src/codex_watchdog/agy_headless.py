@@ -555,6 +555,9 @@ class HeadlessBackend:
                       target=self.target.to_dict(), worker_epoch=self.worker['worker_epoch'],
                       completed_at=time.time(), automatic_retry=False)
         self.queue.finish(work, result)
+        if result['outcome'] == 'uncertain':
+            from .agy_terminal_status import notify_terminal_failure
+            result['failure_notification'] = notify_terminal_failure(self, work['seq'], notifier)
         if result['outcome'] == 'completed' and not delivery_withheld:
             # One claim before notify; a crash-left claim is terminal. Existing
             # notifier also durably claims the actual provider payload/address.

@@ -213,12 +213,15 @@ def build_parser() -> argparse.ArgumentParser:
     agy_relink.add_argument('--registry',type=_path)
     for name in ('agy-headless-status', 'agy-headless-show', 'agy-headless-list', 'agy-headless-register',
                  'agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return', 'agy-headless-config-status',
-                 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run'):
+                 'agy-headless-activate', 'agy-headless-stop', 'agy-headless-run', 'agy-headless-notify-failure'):
         agy = commands.add_parser(name, help='separate opt-in headless backend; never attaches to a GUI')
         if name in ('agy-headless-register', 'agy-headless-list'):
             agy.add_argument('--registry', type=_path)
         if name=='agy-headless-config-status':
             agy.add_argument('--snapshot-version',type=int,choices=(1,2,3),default=2)
+        if name == 'agy-headless-notify-failure':
+            agy.add_argument('--seq', type=int, required=True,
+                help='one exact terminal uncertain FIFO sequence; status only, never rerun native input')
         if name == 'agy-headless-list':
             agy.add_argument('--after', default='')
             agy.add_argument('--limit', type=int, default=20)

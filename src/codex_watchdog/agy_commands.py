@@ -264,6 +264,10 @@ def run(args):
                 InstructionStore._atomic_json(backend.directory / 'stop-request.json',
                     dict(schema_version=1, target=backend.target.to_dict(), worker_epoch=owner['worker_epoch']))
                 result = dict(status='stop_requested', target=backend.target.to_dict())
+            elif args.command == 'agy-headless-notify-failure':
+                from .agy_automanage import _canonical_notifier
+                from .agy_terminal_status import notify_terminal_failure
+                result = notify_terminal_failure(backend, args.seq, _canonical_notifier(backend))
             elif args.command == 'agy-headless-activate':
                 # Explicit operator activity; restart/polling never refreshes TTL.
                 backend._check_paths()

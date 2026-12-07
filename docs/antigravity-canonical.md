@@ -112,6 +112,17 @@ Changing the payload under the same request ID refuses instead of replaying it.
 
 ## Compatibility and migration
 
+Qualified canonical workers report terminal uncertain attempts through the same
+authenticated private Slack route, separately from completed model answers.
+These bounded statuses contain the sequence, abbreviated session/trigger and a
+fixed reason class; they contain no partial response or raw diagnostics. A send
+is durably claimed once and is never automatically retried. An operator may
+request the status of one exact historical terminal sequence with
+`agy-headless-notify-failure --seq <number>` using that target's runtime. This
+does not invoke the model, change the FIFO result, reopen old tickets or scan
+history. Missing, changed or unauthenticated routes withhold the status and
+return a local refusal; they never fall back to a default channel.
+
 Saved profiles, secure stores, existing bindings, grants, routes and claims keep
 their scope across upgrades. A legacy output-only prototype consent can be
 reviewed with `agy-workspace-enable-text --migrate-from-external-runtime <legacy-runtime>`

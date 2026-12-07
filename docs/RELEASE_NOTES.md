@@ -10,6 +10,13 @@ and text defaults remain unchanged. Native output still requires the exact
 session/model, valid tool results and a complete verified response before relay.
 Timeouts, unverified results and uncertain claims are never replayed.
 
+Terminal uncertain attempts now produce a separate bounded failure status through
+the existing authenticated canonical private route. Status messages never expose
+partial answers or diagnostics, rerun native input or change its terminal result.
+One explicit sequence can be reported for an earlier failure; durable claims
+prevent duplicate or uncertain-send retries. Unverified routes withhold the status
+and expose a local refusal instead of falling back to another channel.
+
 An explicitly enabled workspace can be paused safely after instruction-context
 drift while execution stays blocked until requalification. A legacy coding-grant
 update accepts a stale owner projection only after the lifetime locks and exact
