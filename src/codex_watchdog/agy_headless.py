@@ -582,7 +582,9 @@ class HeadlessBackend:
         path = claims / (sha(work['input_id'].encode()) + '.claim.json')
         text = result.get('response') if result['outcome'] == 'completed' else result.get('delivery_text') or result.get('response')
         if not isinstance(text, str) or not text.strip():
-            text = 'No readable native output retained.'
+            text = ('Retained native output could not be verified for this delivery.'
+                    if 'capture_unverified' in result.get('verification_warnings', ())
+                    else 'No readable native output retained.')
         if result['outcome'] != 'completed':
             warnings = list(result.get('verification_warnings', ()))
             if result.get('stderr_bytes', 0): warnings.append('stderr_present')

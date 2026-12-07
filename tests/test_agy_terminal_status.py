@@ -121,7 +121,9 @@ def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampe
     assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
     body=f.events[0].message
     assert 'UNVERIFIED / PARTIAL' in body
-    if tampered:assert 'Actual retained current-turn progress.' not in body and 'capture_unverified' in body
+    if tampered:
+        assert 'Actual retained current-turn progress.' not in body and 'capture_unverified' in body
+        assert 'Retained native output could not be verified' in body
     else:assert 'Actual retained current-turn progress.' in body and 'print_timeout' in body
 
 
