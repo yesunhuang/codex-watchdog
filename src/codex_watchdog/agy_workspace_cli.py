@@ -23,6 +23,14 @@ def run(args):
             result=launch_managed_session(args.runtime,request_id=args.request_id,prompt=prompt,
                 model=args.model,effort=args.effort,conversation=args.conversation,
                 timeout=args.timeout,vendor_database=args.vendor_db)
+        elif args.command=='agy-workspace-bind-existing':
+            from .agy_existing_binding import bind_existing_native
+            result=bind_existing_native(args.runtime,args.workspace,conversation=args.conversation,
+                model=args.model,effort=args.effort,executable=args.executable,
+                qualification_file=args.qualification_file,qualification_sha256=args.qualification_sha256,
+                application_file=args.application_file,application_sha256=args.application_sha256,
+                channel=args.channel,authorization_reference=args.authorization_reference,request_id=args.request_id,
+                cli_version=args.cli_version,vendor_database=args.vendor_db,registry=args.registry)
         elif args.command=='agy-workspace-qualify-existing':
             from .agy_existing_native import (
                 activate_existing_native_control,
@@ -52,7 +60,7 @@ def run(args):
                 mode=value.get('mode','coding'),schema_version=value.get('schema_version'),counts=counts,
                 qualification_session=qualification['qualified_conversation_id'] if isinstance(qualification,dict) else value.get('qualified_conversation_id'))
         else:
-            WorkspaceObserver(args.runtime).run(once=args.once,poll_seconds=args.poll_seconds)
+            WorkspaceObserver(args.runtime,diagnostic_capture=getattr(args,'diagnostic_capture',False)).run(once=args.once,poll_seconds=args.poll_seconds)
             result=dict(status='workspace_observer_stopped')
         print(encoded(result));return 0
     except KeyboardInterrupt:return 0

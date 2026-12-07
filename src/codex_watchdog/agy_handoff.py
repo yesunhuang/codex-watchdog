@@ -37,6 +37,26 @@ def paused(backend):
     return value is not None and value['phase'] != 'returned'
 
 
+def _same_process(expected):
+    """Retain ambiguous process metadata; POSIX ESRCH alone proves absence."""
+    pid = expected['pid']
+    try:
+        return process_identity(pid) == expected
+    except (AgentUnavailable, OSError, ValueError) as error:
+        if isinstance(error, AgentUnavailable) and str(error) == 'headless_process_unavailable':
+            return False
+        # Darwin's birth reader reports absent and inaccessible metadata through
+        # the same exception. Do not equate that exception with an exited owner.
+        if os.name != 'nt' and type(pid) is int and 0 < pid < 2**31:
+            try:
+                os.kill(pid, 0)  # Existence probe only; sends no signal.
+            except ProcessLookupError:
+                return False
+            except OSError:
+                pass
+        raise
+
+
 def request(backend, *, worker_epoch, request_id):
     exact_uuid(worker_epoch);exact_uuid(request_id)
     backend._check_paths()
@@ -90,12 +110,8 @@ def give_back(backend, *, worker_epoch, request_id):
         # A ready handoff survives daemon restart. Explicit return may use the
         # new verified worker only after the old process is positively absent.
         if value['worker_epoch'] != owner['worker_epoch']:
-            try:
-                if process_identity(value['worker_process']['pid']) == value['worker_process']:
-                    raise AgentUnavailable('headless_handoff_previous_worker_still_live')
-            except AgentUnavailable as error:
-                if str(error) != 'headless_process_unavailable':
-                    raise
+            if _same_process(value['worker_process']):
+                raise AgentUnavailable('headless_handoff_previous_worker_still_live')
         if backend._current_child_busy() or busy(backend.target.thread_id):
             raise AgentUnavailable('headless_handoff_interactive_session_still_open')
         vendor = vendor_session(backend.target.thread_id, Path(backend.binding['inline_cwd']))
@@ -103,12 +119,8 @@ def give_back(backend, *, worker_epoch, request_id):
         if value['phase'] in ('interactive_exited','enrolled_interactive'):
             if value['phase']=='interactive_exited' and type(value.get('interactive_exit_code')) is not int:
                 raise AgentUnavailable('headless_handoff_interactive_exit_unverified')
-            try:
-                if process_identity(value['interactive_process']['pid']) == value['interactive_process']:
-                    raise AgentUnavailable('headless_handoff_interactive_session_still_open')
-            except AgentUnavailable as error:
-                if str(error) != 'headless_process_unavailable':
-                    raise
+            if _same_process(value['interactive_process']):
+                raise AgentUnavailable('headless_handoff_interactive_session_still_open')
         elif (vendor['step_count'],vendor['last_user_step_index']) != (
                 previous['step_count'],previous['last_user_step_index']):
             raise AgentUnavailable('headless_handoff_untracked_interactive_turns')

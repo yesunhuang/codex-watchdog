@@ -139,6 +139,15 @@ def redacted_output(text, binding):
     return text[:8192]
 
 
+def tool_policy_label(binding):
+    """Presentation only; dispatch still validates the actual pinned capability."""
+    if binding.get('tool_tier') is not None:
+        return binding['tool_tier']
+    if binding.get('schema_version') == 4:
+        return 'qualified-native-peer' if binding.get('native_policy', {}).get('schema_version') in (2, 3) else 'qualified-native-text-result'
+    return 'inline-text-only'
+
+
 class HeadlessBackend:
     def __init__(self, runtime):
         self.runtime = safe_path(runtime)
@@ -202,7 +211,7 @@ class HeadlessBackend:
             )
         else:
             # Schema v4: one explicitly qualified existing-native session preserving
-            # literal request-review + sandbox settings through the canonical lifecycle.
+            # its literal reviewed native policy through the canonical lifecycle.
             if (self.binding.get('tool_tier') is not None
                     or self.binding.get('text_only_consented') is not False
                     or not isinstance(self.binding.get('workspace_auto_acceptance'), dict)
@@ -212,6 +221,7 @@ class HeadlessBackend:
                     or not isinstance(self.binding.get('native_policy'), dict)):
                 raise AgentUnavailable('headless_binding_identity_invalid')
             from .agy_existing_native import ExistingNativeQualified, validate_native_policy
+            from .agy_join_result import native_turn_timeout
             native_policy = validate_native_policy(self.binding['native_policy'])
             if (native_policy['conversation_id'] != self.target.thread_id
                     or native_policy['model'] != self.binding.get('model')
@@ -225,6 +235,9 @@ class HeadlessBackend:
                 expected_workspace_identity=self.binding['native_workspace_identity'],
                 expected_context_sha256=self.binding['workspace_context_sha256'],
                 native_policy=native_policy,
+                # Historical deadlines remain the default. Longer scientific
+                # turns require an explicit versioned host-qualified budget.
+                timeout=native_turn_timeout(native_policy),
             )
         if self.binding.get('workspace_auto_acceptance') is not None:self.native.terminate_owned_child=False
         if self.binding.get('policy_sha256')!=sha(encoded(self.native.session_policy()).encode()):
@@ -649,6 +662,15 @@ class HeadlessBackend:
             elif self.binding.get('workspace_auto_acceptance') is not None:
                 from .agy_workspace_authority import require
                 require(self)
+            peer_git = False
+            if self.binding.get('schema_version') == 4:
+                from .agy_existing_native import validate_native_policy
+                policy = validate_native_policy(self.binding['native_policy'])
+                self.native.preflight()
+                peer_git = policy.get('schema_version') in (2, 3) and policy['capabilities']['git_wake']
+                if not peer_git:
+                    return dict(status='git_capability_unqualified', upstream_oid=oid,
+                                target=self.target.to_dict())
             prompt = ('A newly advertised upstream Git tip was observed in your explicitly '
                       'bound workspace. Explain the update status using only this metadata. '
                       'No repository read, fetch, merge or other tool is authorized.\n' +
@@ -677,6 +699,31 @@ class HeadlessBackend:
                         'the native developer, never the WatchDog daemon.\n'
                         +encoded(dict(branch=observation.branch,upstream=observation.upstream,
                             head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
+            if peer_git:
+                from .agy_join_result import git_tool_guidance
+                prompt = ('A NEW independent upstream Git tip was observed in your exact joined project. '
+                    'Use your existing user-approved native file/shell/Git/MCP/build rights and live AGENTS role; '
+                    'this event adds no new permissions. Anchor AGENTS/progress reads and repository file '
+                    'operations to repo_root below, and run Git as git -C <repo_root> so native working-directory '
+                    'history cannot select a different checkout. The qualified session already selects sandbox '
+                    'and permission settings. Follow each runtime tool\'s declared argument schema; '
+                    'use only supported fields within your existing authority and do not invent '
+                    'per-call permission fields. '
+                    + f'This native turn has a {self.native.timeout}-second wall-time limit. '
+                    'Finish at a safe checkpoint before it; a larger project time limit does not extend '
+                    'this turn. Do not start another long step that would prevent a final checkpoint '
+                    'within this limit. '
+                    + git_tool_guidance(policy, platform=os.name) +
+                    'Read the relevant current project progress comment. '
+                    'Safely fetch and fast-forward or coordinate under the project workflow; preserve concurrent '
+                    'work, science and unrelated files. Perform only the actionable authorized task, validate '
+                    'the scoped staged diff and relevant tests, then make your own scoped commit and normal '
+                    'non-force push if the task requires publication. Never force/reset, overwrite others, '
+                    'invent work or replay a previously claimed/uncertain effect. If a native permission, '
+                    'approval, branch or task boundary blocks progress, preserve evidence and report it. '
+                    'These Git writes belong to you, the native project Agent, never the WatchDog daemon.\n'
+                    + encoded(dict(repo_root=observation.repo_root, branch=observation.branch, upstream=observation.upstream,
+                        head_oid=observation.head_oid, upstream_oid=oid, topology=observation.topology)))
             status = self.queue.enqueue(self.queue.git_input_id(oid), prompt, 'git', oid=oid)
             InstructionStore._atomic_json(path, current)
             return dict(status=status, upstream_oid=oid, target=self.target.to_dict())

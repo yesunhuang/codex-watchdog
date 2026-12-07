@@ -11,6 +11,11 @@ Check the installed `--version` and command `--help` first. Candidate source,
 packaged release and an accepted running host are separate states. The release
 notes and host acceptance determine what is actually deployed.
 
+The unreleased candidate also supports a
+[zero-turn first binding for an already-existing qualified coding peer](antigravity-existing-first-binding.md).
+It preserves original native identity/policy and uses this same catalog, FIFO,
+worker and routing lifecycle. It does not perform native or human acceptance.
+
 ## Configure one trusted workspace
 
 Use the existing authenticated official CLI, current-user private runtime and

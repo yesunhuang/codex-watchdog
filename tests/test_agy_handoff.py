@@ -9,6 +9,44 @@ from codex_watchdog.agent_dispatch import AgentUnavailable
 from test_agy_headless import backend
 
 
+@pytest.mark.parametrize('probe', ['absent', 'live', 'denied'])
+def test_posix_missing_birth_metadata_requires_positive_absence(monkeypatch, probe):
+    from codex_watchdog.native_inflight import NativeInflightError
+    expected = dict(pid=12345, birth='darwin:123:456')
+    def identity(pid):
+        assert pid == expected['pid']
+        raise NativeInflightError('observed_writer_process_unavailable')
+    calls = []
+    def existence(pid, signal):
+        calls.append((pid, signal))
+        if probe == 'absent': raise ProcessLookupError()
+        if probe == 'denied': raise PermissionError()
+    monkeypatch.setattr(handoff, 'process_identity', identity)
+    monkeypatch.setattr(handoff, 'os', SimpleNamespace(name='posix', kill=existence))
+    if probe == 'absent':
+        assert handoff._same_process(expected) is False
+    else:
+        with pytest.raises(NativeInflightError): handoff._same_process(expected)
+    assert calls == [(12345, 0)]
+
+
+def test_ready_handoff_returns_after_posix_worker_exit_without_taking_queue(backend, controls, monkeypatch):
+    from codex_watchdog.native_inflight import NativeInflightError
+    with backend.own_worker():
+        start_handoff(backend, controls); handoff.advance(backend)
+    backend.queue.enqueue('waiting-after-exit', 'pending', 'slack_reply')
+    with backend.own_worker():
+        def missing(pid): raise NativeInflightError('observed_writer_process_unavailable')
+        def absent(pid, signal):
+            assert signal == 0
+            raise ProcessLookupError()
+        monkeypatch.setattr(handoff, 'process_identity', missing)
+        monkeypatch.setattr(handoff, 'os', SimpleNamespace(name='posix', kill=absent))
+        assert handoff.give_back(backend, worker_epoch=backend.worker['worker_epoch'],
+            request_id=controls.request_id)['phase'] == 'returned'
+        assert backend.queue.summary() == {'queued': 1}
+
+
 @pytest.fixture
 def controls(backend,monkeypatch):
     monkeypatch.setattr(handoff,'worker_owner',lambda value:value.worker)

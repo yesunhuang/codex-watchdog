@@ -98,6 +98,8 @@ def main() -> None:
                            ("docs/antigravity-model-neutral.md", "antigravity-model-neutral.md"),
                            ("docs/antigravity-canonical.md", "antigravity-canonical.md"),
                            ("docs/antigravity-existing-native-schema.md", "antigravity-existing-native-schema.md"),
+                           ("docs/antigravity-existing-first-binding.md", "antigravity-existing-first-binding.md"),
+                           ("docs/antigravity-join-turn-budget.md", "antigravity-join-turn-budget.md"),
                            ("docs/FEISHU_LARK.md", "FEISHU_LARK.md"),
                            ("docs/MESSAGING_SETUP.md", "MESSAGING_SETUP.md"),
                            ("docs/SETUP.md", "SETUP.md"),

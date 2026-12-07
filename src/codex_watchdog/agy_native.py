@@ -239,7 +239,7 @@ def attempt_model_plan(selection_resolution):
 
 def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
                   expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
-                  expected_effort=None):
+                  expected_effort=None, qualified_join_override=False):
     """Fail the one action on any native error/tool/identity ambiguity."""
     base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
@@ -263,7 +263,12 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
             raise ValueError()
         init, result = rows[0]['init'], rows[-1]['result']
         returned_model = init.get('model')
-        if (expected_permission_mode not in ('strict','request-review')
+        # The default/text parser cannot opt itself into elevated native policy.
+        # Only the reviewed v3 Join adapter passes this explicit parsing context.
+        modes = ('strict', 'request-review', 'proceed-in-sandbox')
+        if qualified_join_override is True and not allow_vendor_default:
+            modes += ('always-proceed',)
+        if (expected_permission_mode not in modes
                 or init.get('permission_mode') != expected_permission_mode
                 or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
@@ -354,10 +359,16 @@ class AgyNative:
         if type(configuration_version) is not int or configuration_version not in (1,2,3):
             raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
         self.configuration_version = configuration_version
-        if not 1 <= timeout <= 300:
+        if not 1 <= timeout <= self._timeout_limit():
             raise ValueError('headless_deadline_invalid')
         self.timeout = timeout
         self.terminate_owned_child = True
+
+    def _timeout_limit(self):
+        return 300
+
+    def _stdout_limit(self):
+        return 262144
 
     def preflight(self):
         if (executable_hash(self.executable) != self.executable_sha256
@@ -459,7 +470,7 @@ class AgyNative:
                 failed.set()
 
         threads = [threading.Thread(target=drain, args=(name, getattr(child, name), limit), daemon=True)
-                   for name, limit in (('stdout', 262144), ('stderr', 65536))]
+                   for name, limit in (('stdout', self._stdout_limit()), ('stderr', 65536))]
         for thread in threads:
             thread.start()
         try:

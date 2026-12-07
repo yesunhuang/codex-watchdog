@@ -132,11 +132,12 @@ def local_status(backend):
     """No writes, CLI/model calls or transcript/history scan."""
     backend._check_paths()
     binding = backend.binding
+    from .agy_headless import tool_policy_label
     result = dict(schema_version=1, status='bound', agent_kind='agy-headless', target=backend.target.to_dict(),
         workspace=directory_identity(Path(binding['workspace'])),
         native_workspace=directory_identity(Path(binding['inline_cwd'])),
         conversation_id=backend.target.thread_id, generation=binding['generation'],
-        owner=binding['owner'], model=binding['model'], tool_policy=binding.get('tool_tier','inline-text-only'),
+        owner=binding['owner'], model=binding['model'], tool_policy=tool_policy_label(binding),
         safely_attachable=False, attach_command=None, original_gui_attach=False)
     if binding.get('tool_tier'):
         from .agy_workspace import require_native_acceptance
