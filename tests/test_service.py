@@ -94,7 +94,7 @@ def test_run_once_is_sorted_and_persists_hashed_atomic_observations(
         assert payload["execution_locality"] == "process_local"
         assert payload["git"]["status"] == "observed"
         assert payload["service_error"] is None
-        assert len(payload["transition_fingerprint"]) == 64
+        assert payload["transition_fingerprint"] == payload["git"]["upstream_oid"]
     assert not list(service.observations.glob("*.tmp"))
 
 
@@ -149,7 +149,7 @@ def test_adapter_exception_is_hash_only_and_does_not_stop_next_workspace(
     succeeded = read_observation(service, "z-workspace")
     assert failed["git"] is None
     assert failed["service_error"]["code"] == "git_adapter_error"
-    assert failed["service_error"]["detail_sha256"]
+    assert failed["service_error"]["detail_sha256"] is None
     assert succeeded["git"]["status"] == "observed"
     assert secret not in service.observation_path("a:workspace").read_text(
         encoding="utf-8"
@@ -180,7 +180,7 @@ def test_persistence_failure_is_hash_only_and_does_not_stop_next_workspace(
     ]
     assert not service.observation_path("a:workspace").exists()
     assert service.observation_path("z-workspace").exists()
-    assert result.workspaces[0].error_sha256
+    assert result.workspaces[0].error_sha256 is None and result.workspaces[0].error_chars > 0
     assert result.workspaces[0].transition_fingerprint is None
     assert secret not in json.dumps(result.to_dict())
 

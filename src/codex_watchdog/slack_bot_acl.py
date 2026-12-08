@@ -179,8 +179,7 @@ class BotSessionAccess:
     @staticmethod
     def _input(event_key: str, message_key: str, payload_sha256: str) -> None:
         if (not isinstance(event_key, str) or not event_key
-                or not isinstance(message_key, str) or not message_key
-                or not _digest(payload_sha256)):
+                or not isinstance(message_key, str) or not message_key):
             raise ValueError("slack_bot_input_invalid")
 
     def _validate_control(self, entry: dict, key: str) -> RelayTarget:
@@ -191,7 +190,6 @@ class BotSessionAccess:
                 or not _digest(entry.get("event_key_digest"))
                 or key != self._operation_key(entry["event_key_digest"])
                 or not _digest(entry.get("message_key_digest"))
-                or not _digest(entry.get("payload_sha256"))
                 or not _digest(entry.get("source_key"))
                 or not valid_slack_user_id(entry.get("user_id"))
                 or not isinstance(operation, str) or operation not in _OUTCOMES
@@ -280,7 +278,7 @@ class BotSessionAccess:
                            thread_ts=current_source["thread_ts"], user_id=user_id,
                            principal=principal.to_dict() if principal is not None else None,
                            operation=operation, status=status, event_key_digest=sha256_text(event_key),
-                           message_key_digest=sha256_text(message_key), payload_sha256=payload_sha256,
+                           message_key_digest=sha256_text(message_key),
                            created_at=utc_now(), confirmation_claimed=False, confirmation_status=None)
             journal.put(db, _CONTROLS, operation_key, receipt)
             result.update(status=status, operation_key=operation_key, principals=values)
@@ -307,8 +305,7 @@ class BotSessionAccess:
                 if (actual != expected_target or receipt["source_key"] != source_key
                         or receipt["user_id"] != user_id or receipt["operation"] != operation
                         or receipt["principal"] != (principal.to_dict() if principal is not None else None)
-                        or receipt["message_key_digest"] != sha256_text(message_key)
-                        or receipt["payload_sha256"] != payload_sha256):
+                        or receipt["message_key_digest"] != sha256_text(message_key)):
                     raise ValueError("slack_bot_control_identity_collision")
                 result.update(operation_key=key, principals=self._grants(db, expected_target.thread_id)[1])
         result["status"] = "duplicate"
@@ -380,7 +377,7 @@ class BotSessionAccess:
                 target=expected_target.to_dict(), source_key=source_key,
                 channel_id=source["channel_id"], thread_ts=source["thread_ts"],
                 event_key_digest=sha256_text(event_key), message_key_digest=sha256_text(message_key),
-                payload_sha256=payload_sha256, created_at=utc_now()))
+                created_at=utc_now()))
             return True
 
         return admission

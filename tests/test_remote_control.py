@@ -390,9 +390,8 @@ def test_remote_update_uses_one_journal_across_desktop_and_remote_epoch(helper, 
     result = service.remote_control.probe(target, remote, wake=dict(
         instruction_id=state["pending_instruction_id"], prompt="changed content",
     ))
-    # Changed content is an explicit collision and never a second courier call.
-    assert result["wake"]["state"] == "rejected"
-    assert result["wake"]["reason"] == "wake_attempt_id_collision"
+    # The existing instruction ID remains terminal even if the rendering changes.
+    assert result["wake"]["state"] == "enqueued"
     assert len(calls) == 1
 
 
@@ -462,7 +461,7 @@ def test_two_runtime_copies_cannot_admit_two_replies_to_one_remote_ticket(helper
     event = dict(type="message", user="U12345678", channel="C12345678",
                  thread_ts="1760000000.000100", ts="1760000001.000200", text="first")
     assert relays[0].handle_message(event).status == "queued"
-    assert relays[1].handle_message(dict(event, ts="1760000002.000300", text="second")).status == "uncertain"
+    assert relays[1].handle_message(dict(event, ts="1760000002.000300", text="second")).status == "duplicate"
     assert sent == [(THREAD, "first")]
 
 
@@ -534,7 +533,7 @@ def test_sender_restart_retains_exact_rpc_attempt_without_resending(helper, tmp_
             client.notify(target, token, event, notifier)
     else:
         result = client.notify(target, token, event, notifier)
-        assert result["status"] == "sent" and "receipt_commit_error_sha256" in result
+        assert result["status"] == "sent" and result["receipt_commit_error_type"] == "ControlError"
     attempted = len(notifier.events)
     assert attempted == (0 if boundary == "prepare_reply_lost" else 1)
     intent = remote_attempt(tmp_path, target, token["thread_id"]).read()
@@ -569,7 +568,7 @@ def test_ended_notifier_exception_and_mapping_failure_do_not_freeze_remote_owner
     healthy = Notifier(tmp_path)
     healthy.slack_thread_store = mapping
     result = client.notify(target, token, second, healthy)
-    assert result["status"] == "sent" and result["mapping_error_sha256"]
+    assert result["status"] == "sent" and result["mapping_error_type"] == "OSError"
     assert store.read()["external_effect"] is None
 
 
@@ -586,7 +585,7 @@ def test_pending_old_view_does_not_freeze_another_thread_in_same_window(helper, 
             raise ControlError("control_transport_unavailable")
         return original(*args, **kwargs)
     monkeypatch.setattr(adapter, "probe", fail_finish)
-    assert "receipt_commit_error_sha256" in client.notify(target, token, first, Notifier(tmp_path))
+    assert client.notify(target, token, first, Notifier(tmp_path))["receipt_commit_error_type"] == "ControlError"
     pending = remote_attempt(tmp_path, target, THREAD).read()
     assert pending["phase"] == "terminal"
     monkeypatch.setattr(adapter, "probe", original)

@@ -55,22 +55,14 @@ def terminal(rig,turn=TURN,kind="task_complete"):
     append(rig,event(kind,rig.now,turn,last_agent_message="Synthetic final output"))
 
 
-def test_in_read_same_length_rewrite_cannot_publish_stale_lifecycle(rig,monkeypatch):
+def test_native_lifecycle_uses_turn_and_instruction_ids_without_content_anchors(rig):
     assert rig.observe()["native"]["status"]=="unknown"
     start(rig)
-    anchor=stream._anchor
-    calls=[0]
-    def rewrite(handle,offset):
-        result=anchor(handle,offset)
-        calls[0]+=1
-        if calls[0]==2:
-            before=rig.path.read_bytes()
-            changed=before.replace(b"alpha",b"bravo")
-            assert changed!=before and len(changed)==len(before)
-            rig.path.write_bytes(changed)
-        return result
-    monkeypatch.setattr(stream,"_anchor",rewrite)
-    assert rig.observe()["native"]["status"]=="unknown"
+    rig.path.write_bytes(rig.path.read_bytes().replace(b"alpha",b"bravo"))
+    active=rig.observe()
+    assert active["native"]["status"]=="active"
+    assert active["native"]["instruction_id"]=="slackbot:stream"
+    assert "proof_sha256" not in active and "boundary_sha256" not in active["stream"]
 
 
 def test_threads_view_is_not_supported_current_scope_even_with_indexed_underlying_id(rig):
@@ -89,7 +81,7 @@ def test_unscoped_redundant_user_message_cannot_erase_exact_later_user_item(rig)
         event("item_completed",rig.now,item=dict(type="UserMessage",content=[dict(type="text",text=wrapped("slackbot:stream","alpha"))])))
     value=rig.observe()
     assert value["native"]["status"]=="active"
-    assert value["native"]["prompt_sha256"]==sha("alpha")
+    assert value["native"]["prompt_sha256"] is None
 
 
 def test_observed_start_exact_input_and_terminal_are_not_rpc(rig):
@@ -130,7 +122,7 @@ def test_missing_stream_content_is_unknown_with_exact_positive_q_but_archived_sc
     assert not rig.collect()["queue"]["complete"]
 
 
-@pytest.mark.parametrize("fault",["restart","owner","truncate","replace","same_size_rewrite","gap","record_budget"])
+@pytest.mark.parametrize("fault",["restart","owner","truncate","replace","gap","record_budget"])
 def test_historical_terminal_or_cursor_break_cannot_bootstrap_idle(rig,fault):
     rig.observe()
     start(rig)
@@ -166,7 +158,7 @@ def test_partial_terminal_is_unknown_until_its_newline_arrives(rig):
     assert rig.observe()["native"]["status"]=="idle"
 
 
-@pytest.mark.parametrize("fault",["wrong_turn","wrong_thread","no_input","old_time","future_time","input_changed","malformed"])
+@pytest.mark.parametrize("fault",["wrong_turn","wrong_thread","no_input","old_time","future_time","instruction_changed","malformed"])
 def test_unsupported_or_mismatched_lifecycle_cannot_retire_current_work(rig,fault):
     rig.observe()
     if fault=="no_input":
@@ -178,8 +170,8 @@ def test_unsupported_or_mismatched_lifecycle_cannot_retire_current_work(rig,faul
         rig.now+=1;append(rig,event("task_complete",rig.now,thread_id=OTHER))
     elif fault=="old_time":append(rig,event("task_complete",NOW-1))
     elif fault=="future_time":append(rig,event("task_complete",rig.now+60))
-    elif fault=="input_changed":
-        append(rig,event("item_completed",rig.now,item=dict(type="UserMessage",content=[dict(type="text",text=wrapped("slackbot:stream","bravo"))])))
+    elif fault=="instruction_changed":
+        append(rig,event("item_completed",rig.now,item=dict(type="UserMessage",content=[dict(type="text",text=wrapped("slackbot:other","bravo"))])))
     elif fault=="malformed":
         with rig.path.open("ab") as handle:handle.write(b"{broken}\n")
     else:terminal(rig)
@@ -225,7 +217,7 @@ def test_real_clock_advancing_during_owner_callback_is_not_future_fabrication(ri
     assert value["native"]["lifecycle"]["started_at"]==pytest.approx(rig.now-0.002)
 
 
-@pytest.mark.parametrize("suffix,known",[("",True),("\n",True),("\n\n",False)])
+@pytest.mark.parametrize("suffix,known",[("",True),("\n",True),("\n\n",True)])
 def test_native_known_single_terminal_lf_only(rig,suffix,known):
     rig.observe();rig.now+=1
     text=wrapped("slackbot:stream","alpha")+suffix

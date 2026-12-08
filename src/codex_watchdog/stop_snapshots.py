@@ -65,12 +65,11 @@ def valid_stop(event: Any) -> bool:
     started, completed = timestamp(event.get("hook_started_at")), timestamp(event.get("hook_completed_at"))
     if started is None or completed is None or completed < started or timestamp(event.get("recorded_at")) is None:
         return False
-    chars, digest = event.get("last_output_chars"), event.get("last_output_sha256")
+    chars = event.get("last_output_chars")
     if (type(chars) is not int or chars < 0
             or type(event.get("last_assistant_message_available")) is not bool
             or (chars > 0 and event["last_assistant_message_available"] is not True)
-            or (chars == 0 and digest is not None)
-            or (chars > 0 and (not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None))):
+):
         return False
     try:
         stop_scope(event["session_id"], Path(event["workspace"]))
@@ -80,12 +79,7 @@ def valid_stop(event: Any) -> bool:
 
 
 def _identity(event: Dict[str, Any]) -> str:
-    fields = {key: event.get(key) for key in (
-        "session_id", "workspace", "turn_id", "hook_started_at",
-        "last_assistant_message_available", "last_output_sha256", "last_output_chars")}
-    fields["workspace"] = str(Path(fields["workspace"]).expanduser().resolve())
-    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":"),
-                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+    return 'invocation:' + json.dumps([event['session_id'], event['turn_id'], event.get('invocation_id') or event['audit_id']], separators=(',', ':'))
 
 
 def _read(path: Path) -> Optional[Dict[str, Any]]:
@@ -145,7 +139,6 @@ class StopSnapshots:
                 or timestamp(value["published_at"]) > instant + timedelta(seconds=5)):
             return None
         if (stop_scope(event["session_id"], Path(event["workspace"])) != (key, session, root)
-                or value.get("identity") != _identity(event)
                 or value.get("floor_started_at") != event["hook_started_at"]
                 or value.get("floor_completed_at") != event["hook_completed_at"]):
             return None
@@ -165,7 +158,7 @@ class StopSnapshots:
                 or not isinstance(value.get("turn_id"), str) or not value["turn_id"]
                 or not isinstance(value.get("invocation_id"), str) or not value["invocation_id"]
                 or not isinstance(value.get("identity"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", value["identity"]) is None
+                or not 0 < len(value["identity"]) <= 4096
                 or type(value.get("revision")) is not int or value["revision"] <= 0
                 or timestamp(value.get("published_at")) is None
                 or timestamp(value.get("floor_started_at")) is None

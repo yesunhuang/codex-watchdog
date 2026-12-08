@@ -14,7 +14,6 @@ from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, vendor_session
 from .agy_discovery_index import page, watermark
 from .agy_headless import owner_identity, write_new
-from .agy_native import sha
 from .agy_queue import encoded
 from .agy_session_selection import DEFAULT_MAX_AGE, SessionSelectionStore
 from .antigravity_hook import decode, read_json, safe_path
@@ -75,7 +74,7 @@ def load_consent(runtime, *, enabled=True):
     state = read_json(control/'enabled.json', 4096)
     if (state.get('schema_version') != 1 or type(state.get('enabled')) is not bool
             or enabled and state['enabled'] is not True
-            or state.get('consent_sha256') != sha((control/'consent.json').read_bytes())):
+):
         raise AgentUnavailable('observer_disabled_or_consent_changed')
     return value
 
@@ -96,7 +95,7 @@ def enable(runtime, workspace, reference, *, database_path=None):
         with FileLock(control/'observer.lock'):
             load_consent(runtime, enabled=False)
             InstructionStore._atomic_json(control/'enabled.json', dict(schema_version=1,
-                enabled=True, consent_sha256=sha((control/'consent.json').read_bytes())))
+                enabled=True))
         return dict(status='passive_consent_reused', generation=value['generation'])
     # Creating this dedicated directory cannot retarget an existing runtime.
     control.mkdir(mode=0o700, exist_ok=True)
@@ -108,7 +107,7 @@ def enable(runtime, workspace, reference, *, database_path=None):
         instruction_reference=reference, initial_watermark=watermark(vendor), created_at=time.time())
     write_new(control/'consent.json', value)
     write_new(control/'enabled.json', dict(schema_version=1, enabled=True,
-        consent_sha256=sha((control/'consent.json').read_bytes())))
+))
     return dict(status='passive_observation_enabled', generation=value['generation'],
         execution_authorized=False)
 
@@ -271,6 +270,6 @@ def disable(runtime):
     with FileLock(control/'observer.lock'):
         load_consent(runtime, enabled=False)
         InstructionStore._atomic_json(control/'enabled.json', dict(schema_version=1,
-            enabled=False, consent_sha256=sha((control/'consent.json').read_bytes()),
+            enabled=False,
             generation=value['generation']))
     return dict(status='passive_observation_disabled', history_preserved=True)

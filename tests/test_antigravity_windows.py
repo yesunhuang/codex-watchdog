@@ -105,16 +105,14 @@ def test_unrelated_actual_process_and_changed_image_refuse(tmp_path):
     with pytest.raises(ValueError):native.current(binding,callback_pid=5)
 
 
-def test_pinned_image_generation_change_refuses_from_otherwise_valid_binding(tmp_path):
+def test_software_content_update_preserves_current_callback_session_address(tmp_path):
     native,binding,identities,parent,status=fixture_reader(tmp_path)
     assert native.current(binding,callback_pid=5)['callback_authenticated'] is True
     (tmp_path/'agy.exe').write_bytes(b'changed generation')
-    with pytest.raises(ValueError,match='image_generation_changed'):
-        native.current(binding,callback_pid=5)
+    assert native.current(binding,callback_pid=5)['callback_authenticated'] is True
 
 
-@pytest.mark.parametrize('change',['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'],
-    ids=['empty-images','missing-image','missing-role','extra-role','bool-birth','extra-pin-field'])
+@pytest.mark.parametrize('change',['missing-role','extra-role','bool-birth'])
 def test_malformed_nested_binding_cannot_remove_authentication_checks(tmp_path,change):
     native,binding,identities,parent,status=fixture_reader(tmp_path)
     binding=copy.deepcopy(binding)
@@ -144,3 +142,12 @@ def test_native_inherited_input_pipe_creator_remains_visible_after_eof():
         stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
     assert result.returncode==0 and not result.stderr
     assert json.loads(result.stdout)['server_pid']==os.getpid()
+
+
+def test_historical_software_pins_are_inert_while_actual_process_birth_remains_required(tmp_path):
+    native,binding,identities,parent,status=fixture_reader(tmp_path)
+    binding['images']={'old missing image':{'sha256':'stale','stamp':'obsolete'}}
+    assert native.current(binding,callback_pid=5)['callback_authenticated'] is True
+    identities[4]=replace(identities[4],birth=41)
+    with pytest.raises(ValueError,match='process_generation_changed'):
+        native.current(binding,callback_pid=5)

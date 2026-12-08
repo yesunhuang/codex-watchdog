@@ -198,8 +198,8 @@ def _assert_refused_without_mutation(runtime, sources, data):
     "build",
     [
         pytest.param(
-            lambda s: _document(s, {DISCOVERY: _point(FP_A.upper(), None, 1, 0)}),
-            id="uppercase-fingerprint",
+            lambda s: _document(s, {DISCOVERY: _point('', None, 1, 0)}),
+            id="empty-condition",
         ),
         pytest.param(
             lambda s: _document(s, {DISCOVERY: _point(FP_A, 1.0, 2.0, True)}),
@@ -330,9 +330,9 @@ def test_unknown_fields_and_original_times_preserved(runtime, sources):
         (chr(0xD800), DISCOVERY, FP_A, 1),
         (WORKSPACE, "other_slot", FP_A, 1),
         (WORKSPACE, None, FP_A, 1),
-        (WORKSPACE, DISCOVERY, FP_A.upper(), 1),
-        (WORKSPACE, DISCOVERY, "a" * 63, 1),
-        (WORKSPACE, DISCOVERY, "g" * 64, 1),
+        (WORKSPACE, DISCOVERY, '', 1),
+        (WORKSPACE, DISCOVERY, "a" * 4097, 1),
+        (WORKSPACE, DISCOVERY, b"condition", 1),
         (WORKSPACE, DISCOVERY, None, 1),
         (WORKSPACE, DISCOVERY, FP_A, True),
         (WORKSPACE, DISCOVERY, FP_A, "1"),
@@ -349,6 +349,15 @@ def test_invalid_arguments_rejected_before_any_write(
     with pytest.raises(ValueError):
         sources.observe(workspace_id, slot, fingerprint, observed_at)
     assert list(runtime.iterdir()) == []
+
+
+@pytest.mark.parametrize('condition', ['not-hex', 'A'*64, 'a'*63])
+def test_stable_plain_conditions_keep_baseline_and_later_transition(runtime, sources, condition):
+    first=sources.observe(WORKSPACE, DISCOVERY, condition, 10)
+    assert first['born'] is None and first['generation']==0
+    assert sources.observe(WORKSPACE, DISCOVERY, condition, 20)['generation']==0
+    later=sources.observe(WORKSPACE, DISCOVERY, condition+':next', 30)
+    assert later['born']==30 and later['generation']==1
 
 
 def test_write_failure_propagates_without_state(runtime, sources):

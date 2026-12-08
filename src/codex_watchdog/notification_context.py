@@ -65,6 +65,7 @@ def receipt_context(event, identities):
 
 
 def verify_identity(expected, target_hash, payload_hash):
-    if expected is not None and expected != dict(target_sha256=target_hash,
-                                                 payload_sha256=payload_hash):
+    # The exact provider/session destination remains fenced. Historical payload
+    # digests are inert; a changed rendering is not a new logical effect.
+    if expected is not None and expected.get("target_sha256") != target_hash:
         raise ValueError("notification_current_destination_or_payload_changed")

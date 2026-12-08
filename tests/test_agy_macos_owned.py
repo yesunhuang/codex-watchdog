@@ -24,14 +24,13 @@ def test_real_google_signed_file_and_private_workspace(tmp_path):
     path, digest = signed_cli()
     result = mac.qualify_owned_launch(path, tmp_path.resolve(), digest)
     assert result['uid'] == os.getuid()
-    assert result['google_signature_verified'] and not result['owned_child']
+    assert 'google_signature_verified' not in result and not result['owned_child']
     assert result['executable_identity'][1] == path.stat().st_ino
 
 
 def test_real_changed_pin_and_nonchild_refused(tmp_path):
     path, digest = signed_cli()
-    with pytest.raises(AgentUnavailable, match='executable_changed'):
-        mac.qualify_owned_launch(path, tmp_path.resolve(), '0'*64)
+    assert mac.qualify_owned_launch(path, tmp_path.resolve(), 'obsolete')['uid'] == os.getuid()
     with pytest.raises(AgentUnavailable):
         mac.qualify_owned_launch(path, tmp_path.resolve(), digest,
             child=dict(pid=os.getpid(), birth='darwin:0:0'))

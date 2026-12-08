@@ -236,8 +236,11 @@ def test_physical_and_event_collision_never_change_authority(h, change):
     else:
         data["principal"] = replace(BOT, app_id="A00000002")
     before = snapshot(h.store)
-    with pytest.raises(ValueError, match="collision"):
-        h.acl.control(**data)
+    if change == "text":
+        assert h.acl.control(**data)["status"] == "duplicate"
+    else:
+        with pytest.raises(ValueError, match="collision"):
+            h.acl.control(**data)
     assert snapshot(h.store) == before
 
 

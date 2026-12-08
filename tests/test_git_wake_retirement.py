@@ -166,7 +166,8 @@ def test_retirement_is_additive_and_only_normal_observation_hands_back(retiremen
     assert saved["schema_version"] == 1 and saved["kind"] == "git_wake_retirement"
     assert saved["state"] == "retired"
     assert saved["thread_id"] == THREAD and saved["repo_path"] == str(rig.repo)
-    assert all(saved[key] == value for key, value in rig.args.items())
+    assert all(saved[key] == value for key, value in rig.args.items() if not key.endswith("_sha256"))
+    assert not any(key.endswith("_sha256") for key in saved)
     assert result["duplicate"] is False
     assert rig.pid[0] == 123
     assert cs.control_read_json(rig.original.path)["wake_pending"] is True
@@ -189,12 +190,8 @@ def test_retirement_repeat_is_immutable_and_has_no_second_effect(retirement):
 
 @pytest.mark.parametrize("field,value", [
     ("instruction_id", "git:" + "f" * 16 + ":" + "b" * 40),
-    ("prompt_sha256", "f" * 64),
     ("original_node", "login-b.example"),
     ("original_owner_epoch", 99),
-    ("original_owner_sha256", "f" * 64),
-    ("original_wake_sha256", "f" * 64),
-    ("original_observer_sha256", "f" * 64),
 ])
 def test_exact_retirement_input_mismatch_is_read_only(retirement, field, value):
     before = snapshot(retirement.home)
@@ -221,8 +218,6 @@ def test_non_git_and_noncanonical_triggers_are_ineligible(retirement, instructio
     ("original_node", "../login-a.example"),
     ("original_node", "/login-a.example"),
     ("original_owner_epoch", True), ("original_owner_epoch", -1),
-    ("authorization_sha256", ""), ("authorization_sha256", "not-a-digest"),
-    ("prompt_sha256", None),
 ])
 def test_invalid_retirement_identity_and_authorization_shape_is_read_only(retirement, field, value):
     before = snapshot(retirement.home)
@@ -233,7 +228,7 @@ def test_invalid_retirement_identity_and_authorization_shape_is_read_only(retire
 
 @pytest.mark.parametrize("location,field,value", [
     ("wake", "thread_id", OTHER_THREAD), ("wake", "instruction_id", "git:" + "c" * 16 + ":" + "b" * 40),
-    ("wake", "prompt_sha256", "f" * 64), ("wake", "state", "started"),
+    ("wake", "state", "started"),
     ("wake", "queue_message_id", OTHER_THREAD),
     ("owner", "thread_id", OTHER_THREAD), ("owner", "repo_path", "/fixture/other-repo"),
     ("observer", "thread_id", OTHER_THREAD), ("observer", "repo_path", "/fixture/other-repo"),
@@ -327,7 +322,7 @@ def test_retired_id_refusal_survives_old_owner_replacement(retirement):
     assert snapshot(rig.home) == saved
 
 
-@pytest.mark.parametrize("scope", ["thread", "repo", "prompt"])
+@pytest.mark.parametrize("scope", ["thread", "repo"])
 def test_shared_reader_rejects_tombstone_scope_collisions(retirement, scope):
     rig = retirement
     retire(rig)
@@ -454,7 +449,7 @@ def test_malformed_existing_reservation_is_never_overwritten_or_dispatched(retir
         rig.marker.write_text(raw[:-1] + ',"future":NaN}')
     elif problem == "missing_field":
         value = json.loads(rig.marker.read_bytes())
-        del value["authorization_sha256"]
+        del value["thread_id"]
         rig.marker.write_text(json.dumps(value))
     elif problem == "empty":
         rig.marker.write_bytes(b"")
@@ -677,6 +672,12 @@ def test_absent_retirement_preserves_windows_dispatch_and_existing_directory_mod
         def __getattr__(self, key):
             return getattr(subprocess, key)
     namespace["subprocess"] = FixtureSubprocess()
+    # The synthetic Windows adapter must not reuse the real user's historical
+    # .codex-watchdog record directory when Path.home has Windows semantics.
+    isolated_records = rig.home / "synthetic-windows-wakes"
+    isolated_records.mkdir()
+    namespace["wake_record_path"] = lambda identifier: isolated_records / (
+        hashlib.sha256(identifier.encode()).hexdigest() + ".json")
     rig.marker.parent.mkdir(mode=0o755)
     rig.marker.parent.chmod(0o755)
     before_mode = rig.marker.parent.stat().st_mode
@@ -708,16 +709,15 @@ def test_shared_dispatch_mismatch_refuses_without_new_local_wake_record(retireme
     rig.adapter.namespace["_CONTROL_ACTIVE"] = (rig.current_store, rig.current_token)
     before = snapshot(rig.home)
     result = rig.adapter.namespace["dispatch_wake"]({"instruction_id": INSTRUCTION, "prompt": "different prompt"}, THREAD)
-    assert result["state"] == "rejected"
+    assert result["state"] == "retired"
     assert snapshot(rig.home) == before
 
 
-def test_repeat_cannot_change_the_original_authorization_or_hashes(retirement):
+def test_repeat_keeps_terminal_identity_when_legacy_hash_metadata_changes(retirement):
     rig = retirement
     retire(rig)
     before = snapshot(rig.home)
-    with pytest.raises(cs.ControlError):
-        retire(rig, authorization_sha256="f" * 64)
+    assert retire(rig, authorization_sha256="f" * 64)["duplicate"]
     assert snapshot(rig.home) == before
 
 

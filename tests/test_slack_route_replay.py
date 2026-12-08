@@ -76,8 +76,11 @@ def test_changed_payload_or_parent_same_physical_message_rolls_back(route, field
     replay = dict(arguments, event_key=RETRY)
     replay[field] = replacement
 
-    with pytest.raises(ValueError, match="collision"):
-        routes.apply(**replay)
+    if field == "text":
+        assert routes.apply(**replay)["status"] == "duplicate"
+    else:
+        with pytest.raises(ValueError, match="collision"):
+            routes.apply(**replay)
     assert snapshot(store) == before
     assert fixtures.active_count(store) == 1
     assert routes.destination(fixtures.target(1).thread_id) == fixtures.DEST
@@ -93,7 +96,10 @@ def test_corrupt_physical_receipt_reserves_identity_without_consuming_ticket(rou
     put_raw(store, "route_messages", physical_key(arguments), receipt)
     before = snapshot(store)
 
-    with pytest.raises(ValueError, match="route_message_collision"):
+    reason = ("route_command_schema_invalid" if isinstance(receipt, dict)
+              and receipt.get("schema_version") == 1 and receipt.get("command_key") == "b" * 64
+              else "route_message_collision")
+    with pytest.raises(ValueError, match=reason):
         routes.apply(**arguments)
     assert snapshot(store) == before
     assert fixtures.active_count(store) == 2

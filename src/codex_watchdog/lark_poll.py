@@ -192,7 +192,6 @@ class LarkReplyPoller:
                     or not valid_id(pending.get("message_id"), "om")
                     or type(pending.get("create_time")) is not int
                     or pending["create_time"] < value["after_ms"]
-                    or not self._digest(pending.get("sha256"))
                     or (pending["create_time"] == value["after_ms"] and pending["message_id"] in value["seen_ids"])):
                 raise LarkTransportError("lark_poll_cursor_invalid")
         return state
@@ -258,12 +257,6 @@ class LarkReplyPoller:
                 or (message.get("parent_id") and not valid_id(message["parent_id"], "om"))):
             raise LarkTransportError("lark_history_message_invalid")
 
-    @staticmethod
-    def _message_digest(message):
-        fields = ("message_id", "chat_id", "root_id", "parent_id", "thread_id", "create_time",
-                  "deleted", "edited", "updated", "update_time", "msg_type", "sender", "body", "mentions")
-        return sha256_text(json.dumps({key: message.get(key) for key in fields}, sort_keys=True, separators=(",", ":")))
-
     def _handle_message(self, message, mapping, cursor, state):
         with self._guard():
             state = self._current_state(state)
@@ -287,9 +280,10 @@ class LarkReplyPoller:
         sender = message["sender"]
         if (not edited and not message["deleted"] and mid != mapping["message_id"]
                 and sender.get("id_type") == "open_id"):
-            # Hash-only pending identity survives provider/handler/deferred faults.
+            # Exact provider message identity survives provider/handler/deferred faults.
             # Re-fetch this exact ID even if it leaves the bounded newest page.
-            cursor["pending"] = dict(message_id=mid, create_time=created, sha256=self._message_digest(message))
+            cursor["pending"] = dict(message_id=mid, create_time=created, sender_id=sender.get("id"),
+                                     sender_type=sender.get("sender_type"))
             self._save_active(state)
             payload = {"schema": "2.0", "header": {
                 "app_id": self.relay.config.app_id, "event_type": "im.message.receive_v1",
@@ -343,7 +337,10 @@ class LarkReplyPoller:
             pending = cursor["pending"]
             message = self.api.get_message(pending["message_id"])
             self._validate_message(message, mapping, cursor["thread_id"])
-            if message["message_id"] != pending["message_id"] or self._message_digest(message) != pending["sha256"]:
+            if (message["message_id"] != pending["message_id"]
+                    or int(message["create_time"]) != pending["create_time"]
+                    or ("sender_id" in pending and message["sender"].get("id") != pending["sender_id"])
+                    or ("sender_type" in pending and message["sender"].get("sender_type") != pending["sender_type"])):
                 raise LarkTransportError("lark_poll_pending_changed")
             result = self._handle_message(message, mapping, cursor, state)
             if result is not None:

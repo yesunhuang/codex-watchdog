@@ -83,13 +83,9 @@ def control_git_retirement_read(codex_home, instruction_id, thread_id=None,
                 or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value["original_node"]) is None
                 or type(value.get("original_owner_epoch")) is not int or value["original_owner_epoch"] < 0):
             raise ValueError()
-        for key in ("prompt_sha256", "original_owner_sha256", "original_wake_sha256",
-                    "original_observer_sha256", "authorization_sha256"):
-            if not isinstance(value.get(key), str) or re.fullmatch(r"[0-9a-f]{64}", value[key]) is None:
-                raise ValueError()
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         raise ControlError("git_retirement_record_invalid")
-    for key, expected in (("thread_id", thread_id), ("repo_path", repo_path), ("prompt_sha256", prompt_sha256)):
+    for key, expected in (("thread_id", thread_id), ("repo_path", repo_path)):
         if expected is not None and value[key] != expected:
             raise ControlError("git_retirement_id_collision")
     return value

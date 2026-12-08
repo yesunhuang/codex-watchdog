@@ -10,14 +10,13 @@ native client, history walk, queue write, activity renewal or RPC is performed.
 from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
-import hashlib
 from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
 import stat
 
 from .native_inflight import (NativeInflightError, PROOF_SECONDS, _scope, _owner,
-                              _number, _uuid, _digest, _json, _sha, _load, _parts)
+                              _number, _uuid, _digest, _json, _load, _parts)
 from .native_rollout import find_native_rollout
 
 
@@ -139,10 +138,6 @@ def _unknown(reason):
                 reason="native_inflight_current_turn_unknown",stream_reason=reason)
 
 
-def _anchor(handle, offset):
-    handle.seek(max(0,offset-ANCHOR_BYTES))
-    return hashlib.sha256(handle.read(min(offset,ANCHOR_BYTES))).hexdigest()
-
 
 def _event(state, event, baseline, current):
     """Reduce only newly read complete records; one current lifecycle at most."""
@@ -246,12 +241,11 @@ class NativeStreamWork:
                         raise NativeInflightError("native_stream_clock_regressed")
                     continuous=(prior is not None and prior["key"]==key and prior["owner"]==owner
                         and prior["repo_path"]==scope["repo_path"] and 0<=info.st_size-prior["offset"]<=BYTE_BUDGET
-                        and info.st_size>=prior["size"] and (info.st_size!=prior["size"] or info.st_mtime_ns==prior["mtime_ns"])
-                        and _anchor(handle,prior["offset"])==prior["boundary_sha256"])
+                        and info.st_size>=prior["size"])
                     if not continuous:
                         offset=info.st_size
                         slot=dict(key=key,owner=owner,repo_path=scope["repo_path"],offset=offset,
-                                  boundary_sha256=_anchor(handle,offset),baseline_at=now,checked_at=now,lifecycle=None)
+                                  baseline_at=now,checked_at=now,lifecycle=None)
                         reason="baseline_unknown"
                         complete=False
                     else:
@@ -260,7 +254,7 @@ class NativeStreamWork:
                         raw=handle.read(info.st_size-offset)
                         lines=raw.splitlines(keepends=True)
                         if len(lines)>RECORD_BUDGET:
-                            slot=dict(prior,offset=info.st_size,boundary_sha256=_anchor(handle,info.st_size),
+                            slot=dict(prior,offset=info.st_size,
                                       baseline_at=now,checked_at=now,lifecycle=None)
                             reason,complete="record_budget_unknown",False
                         else:
@@ -287,12 +281,12 @@ class NativeStreamWork:
                                         raise
                                     lifecycle,reason=None,"malformed_or_foreign_record"
                                 offset+=len(line)
-                            slot=dict(prior,offset=offset,boundary_sha256=_anchor(handle,offset),checked_at=now,lifecycle=lifecycle)
+                            slot=dict(prior,offset=offset,checked_at=now,lifecycle=lifecycle)
                             complete=complete and offset==info.st_size
-                    slot.update(size=info.st_size,mtime_ns=info.st_mtime_ns)
+                    slot.update(size=info.st_size)
                     after=path.stat()
                     if ((after.st_dev,after.st_ino)!=(info.st_dev,info.st_ino) or after.st_size!=info.st_size
-                            or after.st_mtime_ns!=info.st_mtime_ns or _anchor(handle,slot["offset"])!=slot["boundary_sha256"]):
+):
                         complete=False
                         reason="stream_changed_during_read"
                     read_at=self.clock()
@@ -303,7 +297,7 @@ class NativeStreamWork:
                 self._slots[thread_id]=slot
                 result["observed_at"]=read_at
                 result["stream"]=dict(path=key[0],device=key[1],inode=key[2],offset=slot["offset"],
-                    boundary_sha256=slot["boundary_sha256"],baseline_at=slot["baseline_at"],
+                    baseline_at=slot["baseline_at"],
                     continuous=continuous,complete=complete,bytes_read=0 if not continuous else info.st_size-prior["offset"])
                 lifecycle=slot["lifecycle"]
                 if complete and continuous and lifecycle is not None and lifecycle["input"] is not None and not lifecycle["tainted"]:
@@ -321,7 +315,6 @@ class NativeStreamWork:
         except (OSError,ValueError,TypeError,sqlite3.Error) as error:
             self._slots.pop(thread_id,None)
             result["native"]=self._unknown(str(error) if isinstance(error,NativeInflightError) else "stream_unavailable")
-        result["proof_sha256"]=_sha(_json(result))
         return result
 
 
@@ -338,15 +331,14 @@ def _validate_stream_work(proof,scope,current,*,kind,proof_kind,owner_validator)
             or "thread_read" in proof or "current_turn" in proof
             or any(proof.get(k)!=v for k,v in scope.items()) or not _number(proof.get("observed_at"))
             or not 0<=current-proof["observed_at"]<=PROOF_SECONDS or len(_json(proof).encode())>16384
-            or not _digest(proof.get("proof_sha256"))
-            or proof["proof_sha256"]!=_sha(_json({k:v for k,v in proof.items() if k!="proof_sha256"}))):
+):
         raise NativeInflightError("native_stream_proof_invalid")
     owner=owner_validator(proof.get("owner"))
     native=proof.get("native")
     if not isinstance(native,dict) or native.get("evidence_kind")!=proof_kind or native.get("status") not in ("unknown","active","idle"):
         raise NativeInflightError("native_stream_proof_invalid")
     if native["status"]=="unknown":
-        if native.get("reason")!="native_inflight_current_turn_unknown" or any(native.get(k) is not None for k in ("turn_id","instruction_id","prompt_sha256","input_sha256")):
+        if native.get("reason")!="native_inflight_current_turn_unknown" or any(native.get(k) is not None for k in ("turn_id","instruction_id")):
             raise NativeInflightError("native_stream_proof_invalid")
         value=deepcopy(native)
         value.pop("stream_reason",None)  # Diagnostics are not native work identity.
@@ -357,21 +349,20 @@ def _validate_stream_work(proof,scope,current,*,kind,proof_kind,owner_validator)
             or not isinstance(stream.get("path"),str) or len(stream["path"])>4096
             or not Path(stream["path"]).is_absolute() or type(stream.get("offset")) is not int or stream["offset"]<0
             or type(stream.get("device")) is not int or type(stream.get("inode")) is not int
-            or not _digest(stream.get("boundary_sha256")) or not isinstance(lifecycle,dict)
+            or not isinstance(lifecycle,dict)
             or not _uuid(lifecycle.get("turn_id")) or not _number(lifecycle.get("started_at"))
             or not _number(lifecycle.get("input_at")) or not stream["baseline_at"]<=lifecycle["started_at"]<=lifecycle["input_at"]<=proof["observed_at"]):
         raise NativeInflightError("native_stream_proof_invalid")
     identity=lifecycle.get("input")
-    if (not isinstance(identity,dict) or not _digest(identity.get("input_sha256"))
-            or (identity.get("instruction_id") is None)!=(identity.get("prompt_sha256") is None)
-            or identity.get("instruction_id") is not None and (re.fullmatch(r"[A-Za-z0-9._:/+-]{1,512}",str(identity["instruction_id"])) is None or not _digest(identity["prompt_sha256"]))):
+    if (not isinstance(identity,dict) or identity.get("instruction_id") is not None
+            and re.fullmatch(r"[A-Za-z0-9._:/+-]{1,512}",str(identity["instruction_id"])) is None):
         raise NativeInflightError("native_stream_proof_invalid")
     if native["status"]=="active":
         if (native.get("turn_id")!=lifecycle["turn_id"] or lifecycle.get("completed_at") is not None or lifecycle.get("terminal") is not None
-                or any(native.get(k)!=v for k,v in identity.items())):
+                or native.get("instruction_id") != identity.get("instruction_id")):
             raise NativeInflightError("native_stream_proof_invalid")
     elif (not _number(lifecycle.get("completed_at")) or not lifecycle["input_at"]<=lifecycle["completed_at"]<=proof["observed_at"]
             or lifecycle.get("terminal") not in ("task_complete","turn_aborted")
-            or any(native.get(k) is not None for k in ("turn_id","instruction_id","prompt_sha256","input_sha256"))):
+            or any(native.get(k) is not None for k in ("turn_id","instruction_id"))):
         raise NativeInflightError("native_stream_proof_invalid")
     return owner,deepcopy(native)

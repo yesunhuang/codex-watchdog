@@ -5,7 +5,6 @@ fences for capture, staging and final revalidation. This helper never discovers
 sessions, changes old locks, reads native history, or manufactures missing state.
 """
 from contextlib import contextmanager, ExitStack
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,7 +69,7 @@ def _read(runtime, thread, kind):
 
 def describe(thread, records):
     return dict(schema_version=1, thread_id=thread, files={kind: None if raw is None else
-        dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
+        dict(bytes=len(raw))
         for kind, raw in records.items()})
 
 
@@ -81,8 +80,7 @@ def validate_descriptor(value, thread):
             or set(value["files"]) != set(LIMITS)):
         raise ControlError("session_local_state_metadata_invalid")
     for kind, item in value["files"].items():
-        if item is not None and (not isinstance(item, dict) or set(item) != {"sha256", "bytes"}
-                or re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256"))) is None
+        if item is not None and (not isinstance(item, dict) or not {"bytes"} <= set(item) <= {"bytes","sha256"}
                 or type(item.get("bytes")) is not int or not 0 < item["bytes"] <= LIMITS[kind]):
             raise ControlError("session_local_state_metadata_invalid")
     return value
@@ -91,7 +89,7 @@ def validate_descriptor(value, thread):
 def validate_staged(runtime, thread, descriptor):
     validate_descriptor(descriptor, thread)
     actual = describe(thread, {kind: _read(runtime, thread, kind) for kind in LIMITS})
-    if actual != descriptor:
+    if actual != dict(descriptor,files={kind: None if item is None else {"bytes":item["bytes"]} for kind,item in descriptor["files"].items()}):
         raise ControlError("session_local_state_snapshot_changed")
 
 
@@ -107,6 +105,8 @@ class SessionLocalState:
             info = _safe(path).lstat()
             if (info.st_dev, info.st_ino, info.st_size) != identity:
                 raise ControlError("session_local_state_source_lock_changed")
+        if any(_read(self.runtime,self.thread,kind) != raw for kind,raw in self.records.items()):
+            raise ControlError("session_local_state_snapshot_changed")
         validate_staged(self.runtime, self.thread, self.descriptor)
 
     def stage(self, runtime):
@@ -114,6 +114,8 @@ class SessionLocalState:
         runtime = _safe(runtime)
         for kind, raw in self.records.items():
             path = _safe(runtime/kind/(self.thread+".json"))
+            if raw is not None and path.exists() and path.read_bytes() != raw:
+                raise ControlError("session_local_state_snapshot_changed")
             if raw is not None and not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 write_new(path, raw)

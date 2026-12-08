@@ -243,11 +243,9 @@ class OneBotReplyRelay(ExactThreadRelay):
     @native_reply_guarded
     def _admit_reply(self, mapping, payload, value, user_id):
         try:
-            identity = {key: value[key] for key in ("chat_id", "message_id", "reply_to", "user_id")}
-            identity.update(text_sha256=sha256_text(value["text"]), target=mapping.target.to_dict())
-            fingerprint = sha256_text(json.dumps(identity, sort_keys=True, separators=(",", ":")))
             message_key = value["chat_id"] + "\0" + value["message_id"]
             instruction_id = "onebot:" + sha256_text(self.config.scope + "\0" + message_key)[:40]
+            fingerprint = instruction_id
             # Always pass admission callback; it atomically verifies target and ticket for both
             # admins and delegates.
             access = self._get_session_access()
@@ -315,16 +313,7 @@ class OneBotReplyRelay(ExactThreadRelay):
         # For OneBot, trust authenticated structured integer IDs directly.
         delegate_id = raw_delegate_id
 
-        segments_sha256 = sha256_text(json.dumps(value["segments"], sort_keys=True, separators=(",", ":")))
-        identity = {
-            "provider": "onebot", "scope": self.config.scope,
-            "chat": chat_id, "reply_to": reply_to,
-            "message": message_id, "sender": user_id,
-            "operation": operation, "delegate": delegate_id,
-            "target": mapping.target.to_dict(),
-            "segments_sha256": segments_sha256,
-        }
-        payload_sha256 = sha256_text(json.dumps(identity, sort_keys=True, separators=(",", ":")))
+        payload_sha256 = event_key  # Legacy parameter: stable provider event identity.
 
         try:
             result = access.apply(

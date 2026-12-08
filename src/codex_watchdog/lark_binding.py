@@ -91,24 +91,27 @@ class LarkBindingDiscovery:
             return
         journal = self.relay.thread_store.journal
         identity = sha256_text(message["chat_id"] + "\0" + message["message_id"])
-        semantic = sha256_text(json.dumps([sender.get("id"), message["create_time"], text,
-            message.get("deleted"), message.get("edited"), message.get("root_id"),
-            message.get("parent_id"), message.get("msg_type")], sort_keys=True))
+        candidate = self.relay.binding.store.lookup(text)
+        observed = dict(schema_version=2, user_id=sender.get("id"), create_time=message["create_time"],
+                        deleted=message.get("deleted"), edited=message.get("edited"),
+                        root_id=message.get("root_id"), parent_id=message.get("parent_id"),
+                        msg_type=message.get("msg_type"),
+                        challenge_key=candidate["key"] if candidate else None,
+                        challenge_created=candidate["created_at"] if candidate else None)
         with journal.transaction() as db:
             old = journal.get(db, "binding_seen", identity)
             if old is None:
-                journal.put(db, "binding_seen", identity, dict(schema_version=1, digest=semantic))
-            elif old != dict(schema_version=1, digest=semantic):
-                # Never authorize an edited first-observed message, including
-                # after process restart. Store only semantic hashes.
-                journal.put(db, "binding_seen", identity, dict(schema_version=1, invalidated=True))
+                journal.put(db, "binding_seen", identity, observed)
+            elif old != observed:
+                # Changed route/actor/fresh challenge or already-observed legacy
+                # identity cannot admit a new confirmation under the old message.
+                journal.put(db, "binding_seen", identity, dict(schema_version=2, invalidated=True))
                 for candidates in matches.values():
                     candidates.pop(identity, None)
                 return
         if (message["deleted"] or message.get("edited") or message.get("parent_id")
                 or message.get("root_id") or message.get("mentions") or message.get("msg_type") != "text"):
             return
-        candidate = self.relay.binding.store.lookup(text)
         if candidate is None or sender["id"] != candidate["user_id"]:
             return
         created = int(message["create_time"]) / 1000

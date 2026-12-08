@@ -162,8 +162,6 @@ class BindingChallenges:
                 or entry.get("status") not in ("pending", "unbound")
                 or not isinstance(entry.get("thread_id"), str)
                 or not isinstance(entry.get("target"), dict)
-                or not isinstance(entry.get("fingerprint"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", entry["fingerprint"]) is None
                 or not isinstance(entry.get("op_key"), str) or not entry["op_key"]
                 or not _finite(entry.get("created_at"))
                 or not isinstance(entry.get("recorded_at"), str) or not entry["recorded_at"]):
@@ -172,9 +170,7 @@ class BindingChallenges:
             raise ValueError("bind_operation_state_invalid")
 
     def _validate_op_message(self, entry: dict) -> None:
-        if (not isinstance(entry, dict) or not isinstance(entry.get("fingerprint"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", entry["fingerprint"]) is None
-                or not isinstance(entry.get("op_key"), str) or not entry["op_key"]):
+        if (not isinstance(entry, dict) or not isinstance(entry.get("op_key"), str) or not entry["op_key"]):
             raise ValueError("bind_message_state_invalid")
 
     def _validate_completion(self, entry: dict) -> None:
@@ -188,8 +184,6 @@ class BindingChallenges:
                 or not isinstance(entry.get("user_id"), str)
                 or not isinstance(entry.get("chat_id"), str)
                 or not isinstance(entry.get("parent_id"), str)
-                or not isinstance(entry.get("fingerprint"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", entry["fingerprint"]) is None
                 or type(entry.get("hello_claimed")) is not bool
                 or (hello_status is not None and hello_status not in ("claimed", "sent", "uncertain"))
                 or (hello_status is not None and entry.get("hello_claimed") is not True)
@@ -199,21 +193,14 @@ class BindingChallenges:
         if type(entry.get("generation")) is not int or entry["generation"] < 1:
             raise ValueError("bind_completion_state_invalid")
 
-    # ── fingerprints for immutable duplicate/collision comparison ──────────
-
-    def _op_fingerprint(self, op, canonical_tid, target, chat_id, parent_id, message_id,
-                        user_id, text_hash, created_at) -> str:
-        payload = {"op": op, "provider": self.provider, "scope": self.scope, "thread_id": canonical_tid,
-                   "target": target.to_dict(), "chat_id": chat_id, "parent_id": parent_id,
-                   "message_id": message_id, "user_id": user_id, "text_hash": text_hash,
-                   "created_at": created_at}
-        return sha256_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-
-    def _completion_fingerprint(self, destination, user_id, text_hash, created_at, message_id) -> str:
-        payload = {"provider": self.provider, "scope": self.scope, "destination": destination,
-                   "user_id": user_id, "text_hash": text_hash, "created_at": created_at,
-                   "message_id": message_id}
-        return sha256_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    @staticmethod
+    def _operation_identity(entry, op, target, chat_id, parent_id, message_id, user_id, created_at, *, error="bind_operation_collision"):
+        # These are authenticated sender/recipient and provider operation fields,
+        # never a command/body content attestation. Old records remain terminal.
+        expected = dict(op=op, target=target.to_dict(), created_at=created_at,
+                        chat_id=chat_id, parent_id=parent_id, message_id=message_id, user_id=user_id)
+        if any(entry.get(k) != v for k,v in expected.items() if k in entry):
+            raise ValueError(error)
 
     def _count_pending(self, db, now: float) -> int:
         return sum(entry["expires_at"] > now for _, entry in self._current_challenges(db))
@@ -248,7 +235,6 @@ class BindingChallenges:
         if not _finite(created_at):
             raise ValueError("bind_created_at_invalid")
 
-        text_hash = sha256_text(expected)
         source_key = self._source_key(chat_id, parent_id)
         op_key = self._op_key(event_key)
         msg_key = self._msg_key(chat_id, message_id)
@@ -269,23 +255,19 @@ class BindingChallenges:
             if created_at < parent_time:
                 raise ValueError("bind_created_at_invalid")
 
-            fingerprint = self._op_fingerprint(op, canonical_tid, target, chat_id, parent_id,
-                                               message_id, user_id, text_hash, created_at)
 
             existing_op = journal.get(db, _KIND_OPERATIONS, op_key)
             if existing_op is not None:
                 self._validate_operation(existing_op)
-                if existing_op["fingerprint"] != fingerprint:
-                    raise ValueError("bind_operation_collision")
+                self._operation_identity(existing_op, op, target, chat_id, parent_id, message_id, user_id, created_at)
                 return self._duplicate_result(existing_op, target)
 
             existing_msg = journal.get(db, _KIND_OP_MESSAGES, msg_key)
             if existing_msg is not None:
                 self._validate_op_message(existing_msg)
-                if existing_msg["fingerprint"] != fingerprint:
-                    raise ValueError("bind_message_collision")
                 ref = journal.get(db, _KIND_OPERATIONS, existing_msg["op_key"])
                 self._validate_operation(ref)
+                self._operation_identity(ref, op, target, chat_id, parent_id, message_id, user_id, created_at, error="bind_message_collision")
                 return self._duplicate_result(ref, target)
 
             if not db.execute("SELECT 1 FROM records WHERE namespace=? AND kind='threads' "
@@ -337,9 +319,10 @@ class BindingChallenges:
 
             journal.put(db, _KIND_OPERATIONS, op_key, dict(
                 schema_version=_SCHEMA_VERSION, provider=self.provider, scope=self.scope, op=op,
-                thread_id=canonical_tid, target=target.to_dict(), fingerprint=fingerprint,
+                thread_id=canonical_tid, target=target.to_dict(),
+                chat_id=chat_id, parent_id=parent_id, message_id=message_id, user_id=user_id,
                 status=result["status"], op_key=op_key, created_at=created_at, recorded_at=utc_now()))
-            journal.put(db, _KIND_OP_MESSAGES, msg_key, dict(fingerprint=fingerprint, op_key=op_key))
+            journal.put(db, _KIND_OP_MESSAGES, msg_key, dict(op_key=op_key))
 
         return result
 
@@ -421,8 +404,7 @@ class BindingChallenges:
         if not _finite(created_at):
             raise ValueError("bind_created_at_invalid")
 
-        text_hash = sha256_text(token)
-        token_hash = text_hash
+        token_hash = sha256_text(token)  # Exact route challenge lookup/authenticator.
         completion_key = self._completion_key(message_id)
         now = self.clock()
 
@@ -431,9 +413,7 @@ class BindingChallenges:
             existing = journal.get(db, _KIND_COMPLETIONS, completion_key)
             if existing is not None:
                 self._validate_completion(existing)
-                fingerprint = self._completion_fingerprint(destination, user_id, text_hash,
-                                                           created_at, message_id)
-                if existing["fingerprint"] != fingerprint:
+                if existing["destination"] != destination or existing["user_id"] != user_id:
                     raise ValueError("bind_completion_collision")
                 return {"status": "duplicate", "target": RelayTarget.from_dict(existing["target"]),
                         "operation_key": completion_key, "destination": existing["destination"]}
@@ -477,13 +457,12 @@ class BindingChallenges:
             self.routes._validate_route(route_entry, canonical_tid)
             journal.put(db, _KIND_ROUTES, route_key, route_entry)
 
-            fingerprint = self._completion_fingerprint(destination, user_id, text_hash, created_at, message_id)
             journal.put(db, _KIND_COMPLETIONS, completion_key, dict(
                 schema_version=_SCHEMA_VERSION, provider=self.provider, scope=self.scope,
                 thread_id=canonical_tid, target=target.to_dict(), destination=destination,
                 user_id=user_id, chat_id=match_entry["chat_id"], parent_id=match_entry["parent_id"],
                 generation=match_entry["generation"],
-                fingerprint=fingerprint, status="bound", hello_claimed=False, hello_status=None,
+                status="bound", hello_claimed=False, hello_status=None,
                 created_at=utc_now()))
 
         return {"status": "bound", "target": target, "operation_key": completion_key, "destination": destination}

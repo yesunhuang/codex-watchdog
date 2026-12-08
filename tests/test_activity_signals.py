@@ -50,7 +50,7 @@ def test_watchdog_historical_queue_and_stable_rollout_are_not_activity(tmp_path)
     second=native_activity(home,workspace)
     assert second['genuine_at']==first['genuine_at']
     assert second['cursor']['offset']==first['cursor']['offset']
-    assert second['cursor']['boundary_sha256']==first['cursor']['boundary_sha256']
+    assert 'boundary_sha256' not in second['cursor']
     with sqlite3.connect(home / "queue_1.sqlite") as db:
         db.execute("INSERT INTO queued_items VALUES('accepted',?)", (THREAD,))
     assert native_activity(home, workspace)["queue_active"] is True

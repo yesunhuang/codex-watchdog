@@ -42,8 +42,7 @@ def run(args):
             elif args.activate_control:
                 result=activate_existing_native_control(args.runtime)
             else:
-                if not (args.conversation and args.qualification_file and args.qualification_sha256
-                        and args.application_file and args.application_sha256):
+                if not args.conversation:
                     raise ValueError('headless_existing_native_arguments_required')
                 result=qualify_existing_session(args.runtime,conversation=args.conversation,
                     qualification_file=args.qualification_file,qualification_sha256=args.qualification_sha256,

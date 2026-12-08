@@ -61,4 +61,4 @@ def test_packaged_hook_cli_renders_and_installs_idempotently(
     assert cli.main([*arguments, "--install"]) == 0
     second = json.loads(capsys.readouterr().out)
     assert second["status"] == "unchanged"
-    assert second["sha256"] == first["sha256"]
+    assert 'sha256' not in first and 'sha256' not in second

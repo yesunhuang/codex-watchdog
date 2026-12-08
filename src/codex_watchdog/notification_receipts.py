@@ -5,7 +5,6 @@ activation fences old senders and uses compact forward recovery; it cannot be
 exported as old sender state.
 """
 from contextlib import AbstractContextManager
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -226,8 +225,7 @@ class DualDeliveryReceipts(AbstractContextManager):
             meta = self.db.execute("SELECT source_sha256,source_present,activated,marker_value "
                                    "FROM metadata WHERE id=1").fetchone()
             if meta is not None:
-                if (not isinstance(meta[0], str) or re.fullmatch(r"[0-9a-f]{64}", meta[0]) is None
-                        or type(meta[1]) is not int or meta[1] not in (0, 1)
+                if (type(meta[1]) is not int or meta[1] not in (0, 1)
                         or type(meta[2]) is not int or meta[2] not in (0, 1)):
                     raise NotificationReceiptError("notification_receipts_database_invalid")
                 _marker(json.loads(meta[3]))
@@ -286,7 +284,7 @@ class DualDeliveryReceipts(AbstractContextManager):
                 (fingerprint, entry.get("slack"), entry.get("lark")))
         marker = (_marker(json.loads(meta[3])) if meta is not None else
                   {"schema_version": 2, "storage": "dual-deliveries.sqlite3"})
-        digest = hashlib.sha256(original if original is not None else _payload(value)).hexdigest()
+        digest = ""  # Legacy NOT NULL metadata column; no source-content attestation.
         self.db.execute("""INSERT INTO metadata(id,source_sha256,source_present,activated,marker_value)
             VALUES(1,?,?,0,?) ON CONFLICT(id) DO UPDATE SET source_sha256=excluded.source_sha256,
             source_present=excluded.source_present,activated=0""",
@@ -364,13 +362,12 @@ class DualDeliveryReceipts(AbstractContextManager):
                                    if state is not None}
         value = {"schema_version": 1, "events": events}
         _legacy(value)
-        digest = hashlib.sha256(_payload(value)).hexdigest()
+        digest = None
         self.db.execute("UPDATE metadata SET marker_value=?,export_sha256=? WHERE id=1",
                         (json.dumps(marker, sort_keys=True), digest))
         self._commit()
         self.atomic_writer(self.path, value)
-        return {"status": "exported", "schema_version": 1, "receipt_count": len(events),
-                "receipt_sha256": digest}
+        return {"status": "exported", "schema_version": 1, "receipt_count": len(events)}
 
 
 class FallbackDeliveryReceipts(AbstractContextManager):
@@ -439,7 +436,7 @@ class FallbackDeliveryReceipts(AbstractContextManager):
 
     @staticmethod
     def _identity(fingerprint, provider, target_sha256, payload_sha256):
-        for value in (fingerprint, target_sha256, payload_sha256):
+        for value in (fingerprint, target_sha256):
             DualDeliveryReceipts._fingerprint(value)
         if provider not in ("smtp", "windows_msg"):
             raise NotificationReceiptError("notification_fallback_provider_invalid")
@@ -454,7 +451,7 @@ class FallbackDeliveryReceipts(AbstractContextManager):
             previous = self.db.execute("SELECT target_sha256,payload_sha256,state FROM receipts "
                 "WHERE fingerprint=? AND provider=?", (fingerprint, provider)).fetchone()
             if previous is not None:
-                if previous[:2] != (target_sha256, payload_sha256) or previous[2] not in ("uncertain", "sent"):
+                if previous[0] != target_sha256 or previous[2] not in ("uncertain", "sent"):
                     raise NotificationReceiptError("notification_fallback_identity_collision")
                 self.db.commit()
                 return previous[2]
@@ -508,7 +505,7 @@ def export_legacy(runtime, *, atomic_writer=InstructionStore._atomic_json):
                             raise NotificationReceiptError("notification_receipts_legacy_invalid") from None
                         events = _legacy(value)
                         return {"status": "already_legacy", "schema_version": 1,
-                                "receipt_count": len(events), "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                                "receipt_count": len(events)}
                     with DualDeliveryReceipts(runtime, atomic_writer=atomic_writer) as receipts:
                         return receipts.export()
             except StoreBusyError:

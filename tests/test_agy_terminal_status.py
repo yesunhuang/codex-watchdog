@@ -154,8 +154,8 @@ def test_workspace_rebound_route_still_refuses_missing_or_concurrent_destination
     assert not f.events and not list((f.b.directory/'notifications').glob('*.claim.json'))
 
 
-@pytest.mark.parametrize('tampered',[False,True])
-def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampered):
+@pytest.mark.parametrize('change',['none','content','process','session'])
+def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,change):
     from codex_watchdog.agy_native import sha
     f=failed;sid=f.b.target.thread_id
     stdout=('\n'.join(json.dumps(x) for x in [
@@ -169,16 +169,20 @@ def test_explicit_retained_capture_is_bound_to_the_original_attempt(failed,tampe
         result.pop('response');result.update(stdout_sha256=sha(stdout),stderr_sha256=sha(stderr),native_process=process,returncode=0)
         db.execute('UPDATE work SET receipt=? WHERE seq=?',(json.dumps(result),f.seq))
     directory=f.b.directory/'diagnostic-captures';directory.mkdir()
-    capture=dict(stdout=stdout.decode()+('tampered' if tampered else ''),stderr=stderr.decode(),native_process=process,returncode=0)
+    capture=dict(stdout=stdout.decode()+('unreadable trailing stream frame' if change=='content' else ''),stderr=stderr.decode(),native_process=process,returncode=0)
+    if change=='process':capture['native_process']=dict(pid=123,birth='another-process')
+    if change=='session':capture['stdout']=capture['stdout'].replace(sid,'00000000-0000-4000-8000-000000000001')
     (directory/(sha(result['input_id'].encode())+'.json')).write_text(json.dumps(capture),encoding='utf8')
     f.b.native._stdout_limit=lambda:262144
     assert notify_terminal_failure(f.b,f.seq,f.notifier)['status']=='sent'
     body=f.events[0].message
     assert 'UNVERIFIED / PARTIAL' in body
-    if tampered:
-        assert 'Actual retained current-turn progress.' not in body and 'capture_unverified' in body
-        assert 'Retained native output could not be verified' in body
-    else:assert 'Actual retained current-turn progress.' in body and 'print_timeout' in body
+    if change in ('process','session'):
+        assert 'Actual retained current-turn progress.' not in body
+        if change=='process':assert 'capture_unverified' in body
+    else:
+        # Historical output digests do not silence recoverable, warning-marked text.
+        assert 'Actual retained current-turn progress.' in body and 'print_timeout' in body
 
 
 def test_capture_reader_uses_bounded_chunks_beyond_legacy_state_limit(failed,tmp_path):

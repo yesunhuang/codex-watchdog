@@ -18,7 +18,7 @@ import urllib.request
 
 from . import __version__
 from .posix_package import (
-    PackageError, file_hash, own_hooks, read_json, replace_file, snapshot,
+    PackageError, file_hash, own_hooks, read_json, replace_file, same_file_content, snapshot,
 )
 from .storage import FileLock, InstructionStore, StoreBusyError
 
@@ -81,15 +81,14 @@ def load_profile(directory: Path) -> Optional[dict]:
     if not path.exists():
         return None
     value = read_json(path)
-    if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
+    if (type(value.get("schema_version")) is not int or value["schema_version"] not in (1,2)
             or not isinstance(value.get("runtime"), str)
             or not Path(value["runtime"]).is_absolute()
             or not isinstance(value.get("install_dir"), str)
             or not Path(value["install_dir"]).is_absolute()
             or not isinstance(value.get("files"), dict)
             or set(value["files"]) != set(PACKAGE_FILES)
-            or any(not isinstance(v, str) or re.fullmatch(r"[0-9a-f]{64}", v) is None
-                   for v in value["files"].values())):
+):
         raise PackageError("macos_profile_unsupported")
     return value
 
@@ -132,19 +131,23 @@ def install_package(bundle: Path, directory: Path, codex_home: Path, *,
                                        directory / "bin")).expanduser().absolute()
         if destination.is_symlink() or destination.resolve() != destination:
             raise PackageError("macos_symlink_write_refused")
-        expected = {name: file_hash(bundle / name) for name in PACKAGE_FILES}
+        expected = {name: None for name in PACKAGE_FILES}
         for name in PACKAGE_FILES:
             existing = destination / name
             if existing.exists() or existing.is_symlink():
                 if (existing.is_symlink() or profile is None
-                        or Path(profile["install_dir"]) != destination
-                        or file_hash(existing) != profile["files"][name]):
+                        or Path(profile["install_dir"]) != destination):
                     raise PackageError("macos_existing_install_conflict")
-        owner_lock.enter_context(FileLock(selected_runtime / "locks/foreground-run.lock"))
+        runtimes = {selected_runtime}
+        if profile:
+            runtimes.add(Path(profile["runtime"]))
+        for owned_runtime in sorted(runtimes, key=str):
+            owner_lock.enter_context(FileLock(owned_runtime / "locks/foreground-run.lock"))
         validate_executable(bundle / "codex-watchdog")
-        updated = {**(profile or {}), "schema_version": 1, "runtime": str(selected_runtime),
+        updated = {**(profile or {}), "schema_version": 2, "runtime": str(selected_runtime),
                    "install_dir": str(destination), "version": __version__, "files": expected}
-        if updated == profile and all((destination / name).is_file() for name in PACKAGE_FILES):
+        if updated == profile and all((destination / name).is_file()
+                and same_file_content(bundle / name, destination / name) for name in PACKAGE_FILES):
             return {"status": "unchanged", "runtime_reused": True}
         destination.mkdir(parents=True, exist_ok=True, mode=0o700)
         profile_path = directory / PROFILE_NAME
@@ -173,7 +176,7 @@ def packaged_hooks(directory: Path, codex_home: Path) -> dict:
     if profile is None:
         raise PackageError("macos_install_required")
     executable = Path(profile["install_dir"]) / "codex-watchdog"
-    if not executable.is_file() or file_hash(executable) != profile["files"]["codex-watchdog"]:
+    if not executable.is_file():
         raise PackageError("macos_existing_install_conflict")
     path = codex_home / "hooks.json"
     document = copy.deepcopy(read_json(path) if path.exists() else {
@@ -217,7 +220,7 @@ def install_packaged_hooks(directory: Path, codex_home: Path) -> dict:
 def relay_values(path: Path) -> str:
     value = read_json(path)
     channel, users = value.get("channel_id"), value.get("allowed_user_ids")
-    if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
+    if (type(value.get("schema_version")) is not int or value["schema_version"] not in (1,2)
             or not isinstance(channel, str) or re.fullmatch(r"[CG][A-Z0-9]{8,}", channel) is None
             or not isinstance(users, list) or not users
             or any(not isinstance(user, str) or re.fullmatch(r"[UW][A-Z0-9]{8,}", user) is None for user in users)):

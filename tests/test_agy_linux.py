@@ -59,7 +59,7 @@ def test_exact_presence_and_current_image_cwd_proof_authorizes_no_execution(tmp_
     assert 'model' not in value and 'effort' not in value and reader.reads==2
 
 
-@pytest.mark.parametrize('fault',['cwd','image','mapped_inode','expected_birth','pin','nonempty','missing_lock'])
+@pytest.mark.parametrize('fault',['cwd','image','mapped_inode','expected_birth','nonempty','missing_lock'])
 def test_unverified_live_target_refuses_instead_of_guessing(tmp_path,fault):
     reader=Reader(tmp_path);expected=None
     if fault=='cwd':reader.owner['native_cwd']=str(tmp_path/'other')
@@ -317,7 +317,6 @@ def test_synthetic_linux_live_overrides_refused_before_proc_reads(tmp_path, monk
         'malformed_birth',
         'inverted_birth_ticks',
         'missing_flock',
-        'wrong_exe_sha',
         'wrong_payload_cwd',
         'post_cursor_changed',
         'post_shell_changed',
@@ -425,3 +424,13 @@ def test_synthetic_linux_authenticate_callback_refuses_faults_and_races(tmp_path
             reader=fx,
             callback_pid=cb_pid,
         )
+
+
+def test_historical_linux_executable_digest_is_not_an_identity_gate(tmp_path):
+    reader=Reader(tmp_path)
+    reader.digest_value='obsolete digest'
+    value=linux.current_owner(reader.session,executable=reader.executable,cwd=reader.cwd,
+        expected_sha256='not a content pin',home=reader.home,reader=reader)
+    assert value['conversation_id']==reader.session
+    assert value['process']==reader.owner['process']
+    assert 'executable_sha256' not in value

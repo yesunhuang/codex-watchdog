@@ -196,7 +196,7 @@ def test_run_once_reports_service_cycle_lock_contention_with_bounded_reason(
     assert value["reason"] == "service_cycle_lock_held"
     assert value["workspace_count"] == 0
     assert value["error_chars"] > 0
-    assert value["error_sha256"] is not None
+    assert value["error_sha256"] is None
     assert str(runtime) not in output.out
 
 

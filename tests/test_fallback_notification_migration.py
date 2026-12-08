@@ -34,7 +34,8 @@ def test_missing_and_valid_empty_ledger_leave_old_import_plan_unchanged(tmp_path
     with FallbackDeliveryReceipts(source):
         pass
     before = pins(source)
-    assert migration.plan_notification_migration([source]) == old
+    # Re-inspect the same explicit operation; a separate plan gets a fresh ID.
+    assert migration.plan_notification_migration([source], plan_id=old["plan_sha256"]) == old
     assert pins(source) == before
     assert migration.apply_notification_migration(tmp_path / "target", [source],
         expected_plan_sha256=old["plan_sha256"])["status"] == "migrated"

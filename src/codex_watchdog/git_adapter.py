@@ -88,7 +88,7 @@ class GitObservation:
     def transition_fingerprint(self) -> str:
         stable = self.to_dict()
         stable.pop("observed_at", None)
-        return sha256_text(json.dumps(stable, sort_keys=True, separators=(",", ":")))
+        return json.dumps(stable, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
@@ -341,9 +341,7 @@ class LocalGitAdapter:
             return _RepositoryState(
                 blockers=("malformed_git_output",), completed=status_result
             )
-        status_fingerprint = sha256_text(
-            status_result.stdout + "\0" + unmerged_result.stdout
-        )
+        status_fingerprint = status_result.stdout + "\0" + unmerged_result.stdout
         if unmerged_result.stdout or status_conflicts:
             return _RepositoryState(
                 blockers=("conflicts",),
@@ -835,7 +833,7 @@ class LocalGitAdapter:
             dirty_tracked=dirty_tracked,
             untracked_present=untracked_present,
             blockers=unique_blockers,
-            error_sha256=sha256_text(error_text) if error_text else None,
+            error_sha256=None,
             error_chars=len(error_text),
             observed_at=utc_now(),
         )

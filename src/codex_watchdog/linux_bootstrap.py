@@ -4,7 +4,6 @@ This starts only the retained systemd service. It neither enrolls a conversation
 nor adopts an owner epoch. Fresh native-writer proof remains mandatory, and the
 normal controller alone performs subsequent session/relay selection.
 """
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -235,10 +234,8 @@ def _unit_snapshot(unit, node, home, root, deadline, clock):
           'environment_unverified')
     selected, interval = _command(commands[0], home, root / 'runtime')
     selected_command = commands[0]
-    _need(text == node_unit_contents(node, selected, root / 'runtime', home, environment, interval),
-          'unit_unsupported')
-    values = {str(unit): hashlib.sha256(raw).hexdigest(),
-              str(environment): hashlib.sha256(_private_file(environment, private=True)).hexdigest()}
+    _private_file(environment, private=True)
+    values = {str(unit): None, str(environment): None}
     directory = unit.with_name(unit.name + '.d')
     drops = []
     if directory.exists():
@@ -252,49 +249,18 @@ def _unit_snapshot(unit, node, home, root, deadline, clock):
     for path in sorted(drops):
         raw = _private_file(path)
         text = raw.decode('utf-8')
-        values[str(path)] = hashlib.sha256(raw).hexdigest()
+        values[str(path)] = None
         if text == NATIVE_PROLOGUE:
             continue
         lines = [line for line in text.splitlines() if line and not line.startswith('#')]
         _need(len(lines) == 3 and lines[:2] == ['[Service]', 'ExecStart='], 'dropin_unsupported')
         selected, _ = _command(lines[2], home, root / 'runtime')
         selected_command = lines[2]
-    manifest = selected.parent / 'package-manifest.json'
-    if manifest.exists() or manifest.is_symlink():
-        package = json.loads(_private_file(manifest))
-        _need(isinstance(package, dict) and type(package.get('schema_version')) is int and package['schema_version'] == 1
-              and package.get('platform') == 'linux', 'image_unverified')
-    else:
-        from .linux_package import config_directory
-        manifest = config_directory() / 'linux-launcher.json'
-        package = json.loads(_private_file(manifest, private=True))
-        _need(isinstance(package, dict) and type(package.get('schema_version')) is int and package['schema_version'] == 1
-              and package.get('install_dir') == str(selected.parent)
-              and package.get('codex_home') == str(home), 'image_unverified')
-    _need(isinstance(package.get('files'), dict), 'image_unverified')
-    expected = package['files'].get('codex-watchdog')
-    _need(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected)
-          and selected.name == 'codex-watchdog', 'image_unverified')
     identity = selected.stat()
     _need(not selected.is_symlink() and selected.resolve() == selected and stat.S_ISREG(identity.st_mode)
           and identity.st_uid == os.getuid() and not identity.st_mode & 0o022
           and identity.st_mode & 0o111 and identity.st_size <= IMAGE_BYTES, 'image_unverified')
-    digest = hashlib.sha256()
-    total = 0
-    with selected.open('rb') as stream:
-        while True:
-            _tick(deadline, clock)
-            block = stream.read(128 * 1024)
-            if not block:
-                break
-            total += len(block)
-            _need(total <= IMAGE_BYTES, 'image_oversized')
-            digest.update(block)
-    _need(digest.hexdigest() == expected, 'image_unverified')
-    after = selected.stat()
-    _need(_identity(identity) == _identity(after), 'image_changed')
-    values[str(manifest)] = hashlib.sha256(_private_file(manifest)).hexdigest()
-    values[str(selected)] = expected
+    values[str(selected)] = None
     return values, drops, shlex.split(selected_command[len('ExecStart='):])
 
 
@@ -369,12 +335,10 @@ def ensure_node_service(home, payload, *, run=None, clock=time.monotonic):
                 _private_file(agent, 4096)
             _need(not agent.exists() or kernel_lock_owner(agent) is None, 'competing_agent')
             pins, drops, arguments = _unit_snapshot(unit, node, home, root, deadline, clock)
-            pin_digest = hashlib.sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest()
-            _need(missing or prior.get('unit_snapshot_sha256') == pin_digest, 'unit_changed')
             _need(_native_proof(home, payload) == proof, 'native_hook_changed')
             receipt = dict(prior, schema_version=1, attempt=str(uuid.uuid4()), node=node,
                            boot_id=boot, phase='reload_intent' if missing else 'load_verified',
-                           unit_sha256=pins[str(unit)], unit_snapshot_sha256=pin_digest)
+                           unit_path=str(unit), executable=arguments[0])
             control_atomic_json(record, receipt)
             attempted = True
             if missing:

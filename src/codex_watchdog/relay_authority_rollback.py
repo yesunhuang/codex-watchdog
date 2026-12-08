@@ -4,7 +4,6 @@ The canonical authority and its evidence remain recoverable. This never exports
 current claims into an old journal or restores stale deduplication after use.
 Native sessions, queues, owners, settings and credentials are untouched.
 """
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ import tempfile
 
 from .control_state import ControlError, control_atomic_json, control_read_json
 from .linux_relay_migration import (
-    _digest, _quiescence, _safe_json, _safe_path, _validate_runtime, plan_authority,
+    _quiescence, _safe_json, _safe_path, _validate_runtime, plan_authority,
 )
 from .messaging_profile import write_new
 from .node_observation import observation_lock
@@ -22,10 +21,6 @@ from .relay_authority_migration import read_snapshot
 _NAMES = frozenset(("relay-state.json", "poll-relay-state.json", "poll-cursors.json", "poll-active-parents.json"))
 _NOTIFICATION_NAMES = frozenset(("last-events.json", "dual-deliveries.json"))
 _STORAGE = "cluster_provider_journals_v1"
-
-
-def _bytes_sha(value):
-    return hashlib.sha256(value).hexdigest()
 
 
 def _bound_path(home, value):
@@ -58,10 +53,6 @@ def _validate_restorations(home, manifest, digest):
         if not known or str(path) in seen:
             raise ControlError("relay_rollback_original_json_index_invalid")
         seen.add(str(path))
-        expected = entry.get("sha256")
-        if (not isinstance(expected, str) or len(expected) != 64
-                or any(c not in "0123456789abcdef" for c in expected)):
-            raise ControlError("relay_rollback_original_json_index_invalid")
         backup = path.with_name(path.name + ".relay-authority-v1-backup")
         _safe_path(backup)
         try:
@@ -70,10 +61,10 @@ def _validate_restorations(home, manifest, digest):
             original_value = json.loads(original)
         except (OSError, ValueError, UnicodeError):
             raise ControlError("relay_rollback_original_json_unavailable") from None
-        if (_bytes_sha(original) != expected or not isinstance(original_value, dict)
+        if (not isinstance(original_value, dict) or type(original_value.get("schema_version")) is not int
                 or original_value.get("schema_version") not in (1, 2)):
             raise ControlError("relay_rollback_original_json_changed")
-        if _bytes_sha(current) != expected:
+        if current != original:
             try:
                 marker = json.loads(current)
             except (ValueError, UnicodeError):
@@ -81,7 +72,7 @@ def _validate_restorations(home, manifest, digest):
             if (not isinstance(marker, dict) or marker.get("schema_version") != 3
                     or marker.get("storage") != _STORAGE or marker.get("plan_sha256") != digest):
                 raise ControlError("relay_rollback_source_not_fenced")
-        restorations.append(dict(path=str(path), backup=str(backup), sha256=expected))
+        restorations.append(dict(path=str(path), backup=str(backup)))
     return sorted(restorations, key=lambda item: item["path"])
 
 
@@ -137,18 +128,21 @@ def rollback_authority(home, quiescence, clock=None):
                 or any(not isinstance(values, list) for values in quarantines.values())):
             raise ControlError("relay_rollback_manifest_mismatch")
         summary["quarantines"] = {provider: len(values) for provider, values in quarantines.items()}
-        if _digest(summary) != digest:
-            raise ControlError("relay_rollback_manifest_mismatch")
         plan = plan_authority(home)
         if plan["summary"]["nodes"] != manifest.get("nodes"):
             raise ControlError("relay_rollback_nodes_changed")
+        expected_paths = sorted(entry['path'] for entry in plan['summary']['json_sources'])
+        entries = manifest.get('json_sources')
+        if (not isinstance(entries, list) or any(not isinstance(entry, dict)
+                or not isinstance(entry.get('path'), str) for entry in entries)
+                or sorted(entry['path'] for entry in entries) != expected_paths):
+            raise ControlError('relay_rollback_manifest_mismatch')
         _quiescence(plan, quiescence, now())
         for source in manifest.get("sources", ()):
             path = _bound_path(home, source.get("path"))
             backup = path.with_name(path.name + ".relay-authority-v1-backup")
             _safe_path(backup)
-            if (read_snapshot(path)[1] != source.get("snapshot_sha256")
-                    or read_snapshot(backup)[1] != source.get("snapshot_sha256")):
+            if read_snapshot(path)[0] != read_snapshot(backup)[0]:
                 raise ControlError("relay_rollback_source_database_changed")
         restorations = _validate_restorations(home, manifest, digest)
         intent_path = root / "rollback-intent.json"
@@ -179,10 +173,8 @@ def rollback_authority(home, quiescence, clock=None):
             _safe_path(path)
             _safe_path(backup)
             data = backup.read_bytes()
-            if _bytes_sha(data) != entry["sha256"]:
-                raise ControlError("relay_rollback_original_json_changed")
             current = path.read_bytes()
-            if _bytes_sha(current) != entry["sha256"]:
+            if current != data:
                 value = json.loads(current)
                 if (value.get("schema_version") != 3 or value.get("storage") != _STORAGE
                         or value.get("plan_sha256") != digest):

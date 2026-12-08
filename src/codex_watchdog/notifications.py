@@ -980,8 +980,7 @@ class EnvironmentNotifier:
         else:
             target = (self.config.windows_message_target,)
         target_sha256 = sha256_text(json.dumps(target, sort_keys=True, separators=(",", ":")))
-        payload_sha256 = sha256_text(json.dumps((event.subject, event.message),
-            ensure_ascii=False, separators=(",", ":")))
+        payload_sha256 = event.event_fingerprint()  # Existing event claim identity; no content pin.
         return dict(target_sha256=target_sha256, payload_sha256=payload_sha256)
 
     def receipt_context(self, event):
@@ -1024,7 +1023,7 @@ class EnvironmentNotifier:
                 if previous == "sent":
                     return "sent", (), None
                 if previous == "uncertain":
-                    return "uncertain", (), sha256_text(provider + "_delivery_unconfirmed")
+                    return "uncertain", (), provider + "_delivery_unconfirmed"
                 attempted = (provider,)
                 from .notification_context import verify_identity
                 current_identity = self._fallback_identity(event, provider)
@@ -1064,7 +1063,7 @@ class EnvironmentNotifier:
                 continue
             if receipt is None:
                 outcomes[provider] = "failed"
-                failures.append(sha256_text(provider + "_receipt_unavailable"))
+                failures.append(provider + "_receipt_unavailable")
                 continue
             if receipt.get(provider) == "sent":
                 outcomes[provider] = "sent"
@@ -1072,11 +1071,11 @@ class EnvironmentNotifier:
                 continue
             if receipt.get(provider) == "uncertain":
                 outcomes[provider] = "uncertain"
-                failures.append(sha256_text(provider + "_delivery_unconfirmed"))
+                failures.append(provider + "_delivery_unconfirmed")
                 continue
             if not configured:
                 outcomes[provider] = "failed"
-                failures.append(sha256_text(provider + "_configuration_incomplete"))
+                failures.append(provider + "_configuration_incomplete")
                 continue
             # Commit before sending. A timeout/crash/failed confirmation keeps
             # the indexed uncertain claim and never causes automatic replay.
@@ -1088,7 +1087,7 @@ class EnvironmentNotifier:
                 continue
             if not claimed:
                 outcomes[provider] = "uncertain"
-                failures.append(sha256_text(provider + "_receipt_changed"))
+                failures.append(provider + "_receipt_changed")
                 continue
             attempts.append(provider)
             try:
@@ -1234,7 +1233,7 @@ class EnvironmentNotifier:
         identity = dict(target_sha256=identity_hash(dict(provider="slack", channel=target_channel,
             webhook_sha256=sha256_text(self.config.slack_webhook_url) if target_channel is None else None,
             target=relay_target.to_dict() if relay_target is not None else None)),
-            payload_sha256=identity_hash(payload))
+            payload_sha256=event.event_fingerprint())
         return target_channel, relay_target, payload, identity
 
     def _send_slack(self, event: NotificationEvent, *, expected_identity=None) -> None:
@@ -1293,9 +1292,7 @@ class EnvironmentNotifier:
             routes = SessionRoutes(self.lark_thread_store, provider="lark", scope=self.config.lark.scope)
             bound_destination = routes.destination(event.relay_target.thread_id)
         resolved_destination = bound_destination or self.config.lark.chat_id
-        payload_digest = sha256_text(json.dumps(
-            [text, resolved_destination, target.to_dict() if target else None],
-            ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        payload_digest = event.event_fingerprint()
         from .notification_context import identity_hash
         identity = dict(target_sha256=identity_hash(dict(provider="lark", scope=self.config.lark.scope,
             destination=resolved_destination, target=target.to_dict() if target is not None else None)),
@@ -1349,9 +1346,7 @@ class EnvironmentNotifier:
             routes = SessionRoutes(self.onebot_thread_store, provider="onebot", scope=config.scope)
             bound_destination = routes.destination(event.relay_target.thread_id)
         resolved_destination = bound_destination or config.destination
-        payload_digest = sha256_text(json.dumps(
-            [text, resolved_destination, target.to_dict() if target else None],
-            ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        payload_digest = event.event_fingerprint()
         store = self.onebot_thread_store
         if store.prepare_notification(fingerprint, payload_digest,
                 created_at=event.ticket_created_at, thread_id=target.thread_id if target is not None else None) is not None:
@@ -1448,14 +1443,11 @@ class EnvironmentNotifier:
     @staticmethod
     def _error_digest(code: str, error: Exception) -> str:
         error_type = f"{type(error).__module__}.{type(error).__qualname__}"
-        try:
-            detail = str(error)
-        except Exception:
-            detail = ""
-        return sha256_text(f"{code}\0{error_type}\0{detail}")
+        # Keep diagnostic categories without retaining or hashing secret-bearing text.
+        return code + ":" + error_type
 
     @staticmethod
     def _combine_error_digests(values: Tuple[str, ...]) -> Optional[str]:
         if not values:
             return None
-        return sha256_text(json.dumps(values, separators=(",", ":")))
+        return " | ".join(dict.fromkeys(values))

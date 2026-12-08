@@ -371,9 +371,9 @@ def test_synthetic_native_run_omits_model_flags_on_fallback_and_preserves_fail_c
     with pytest.raises(AgentUnavailable, match='native_conversation_already_open'):
         native.run('hello', session=session, before_feed=lambda _: None, selection_resolution=fallback)
 
-    # Gate 2: Legacy model-pinned coding grant (WorkspaceNative) STILL refuses vendor-default fallback.
+    # Gate 2: Native-owned coding settings do not waive sole-writer custody.
     coding_native = workspace.WorkspaceNative(exe, agy_native.executable_hash(exe), 'cfg', Path(grant['workspace']['path']), grant)
-    with pytest.raises(AgentUnavailable, match='coding_attempt_model_not_authorized'):
+    with pytest.raises(AgentUnavailable, match='native_conversation_already_open'):
         coding_native.run('hello', session=session, before_feed=lambda _: None, selection_resolution=fallback)
 
     # Gate 3: For an otherwise permitted text-only attempt, fallback omits --model and records actual returned model/effort.
@@ -551,7 +551,7 @@ def test_unverified_origin_without_timestamp_or_cursor_never_overwrites_latest(s
     assert outcome['model'] == dict(id='gemini-4-carbon-high', effort='high')
 
 
-def test_workspace_identity_native_remains_compatible_with_base_run_and_refuses_fallback(
+def test_workspace_identity_native_keeps_same_session_with_native_default_model(
     tmp_path, monkeypatch, grant
 ):
     session = str(uuid.uuid4())
@@ -589,10 +589,9 @@ def test_workspace_identity_native_remains_compatible_with_base_run_and_refuses_
     result = child.run('identity handshake', session=session, before_feed=lambda _: None)
     assert result['outcome'] == 'completed' and result['coding_tools'] == []
     assert child.parse_result(raw_stdout, b'', 0, session, allow_vendor_default=False)['outcome'] == 'completed'
-    with pytest.raises(AgentUnavailable, match='coding_attempt_model_not_authorized'):
-        child.parse_result(raw_stdout, b'', 0, session, allow_vendor_default=True)
+    assert child.parse_result(raw_stdout,b'',0,session,expected_model=None,allow_vendor_default=True)['outcome']=='completed'
 
-    # Unqualified fallback on model-pinned WorkspaceIdentityNative still refuses before Popen.
+    # Native-owned fallback preserves the original UUID and actual returned model.
     fallback = dict(
         mode='vendor_default_fallback',
         omit_model_flags=True,
@@ -600,9 +599,9 @@ def test_workspace_identity_native_remains_compatible_with_base_run_and_refuses_
         fallback_reason='selection_missing',
         execution_authorized=False,
     )
-    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('fallback must not launch coding child'))
-    with pytest.raises(AgentUnavailable, match='coding_attempt_model_not_authorized'):
-        child.run('identity handshake', session=session, before_feed=lambda _: None, selection_resolution=fallback)
+    result=child.run('identity handshake',session=session,before_feed=lambda _:None,selection_resolution=fallback)
+    assert result['outcome']=='completed' and result['conversation_id']==session
+    assert result['used_vendor_default'] is True and result['model']==agy_native.MODEL
 
 
 @pytest.mark.parametrize(
@@ -627,8 +626,8 @@ def test_fallback_parse_capture_rejects_unresolved_aliases_with_precise_reason(t
     assert parsed['actual_model_verified'] is False
     assert parsed['actual_model_status'] == 'unresolved'
     assert parsed['model'] is None and parsed['returned_effort'] == 'unknown'
-    assert 'response' not in parsed and parsed['response_sha256'] == agy_native.sha(b'answer')
-    assert parsed['stdout_sha256'] == agy_native.sha(raw)
+    assert 'response' not in parsed and 'response_sha256' not in parsed
+    assert parsed['stdout_bytes']==len(raw) and 'stdout_sha256' not in parsed
 
 
 @pytest.mark.parametrize('omit_key', [True, False])
@@ -657,7 +656,7 @@ def test_fallback_parse_capture_marks_absent_model_uncertain_with_verified_proto
     assert parsed['used_vendor_default'] is True
     assert parsed['native_num_turns'] == 9
     assert parsed['native_user_step_index'] == 23 and parsed['native_response_step_index'] == 25
-    assert parsed['response_sha256'] == agy_native.sha(b'SYNTH\n')
+    assert 'response_sha256' not in parsed and parsed['stdout_bytes']==len(raw)
     assert 'response' not in parsed
     # Legacy explicit-model mode keeps exact native_stream_unverified without protocol-verified flag.
     legacy = agy_native.parse_capture(raw, b'', 0, expected_session=session, cwd=tmp_path, expected_model=agy_native.MODEL)
@@ -667,7 +666,7 @@ def test_fallback_parse_capture_marks_absent_model_uncertain_with_verified_proto
 
 @pytest.mark.parametrize(
     'fault',
-    ['corrupt_json', 'tool_step', 'wrong_cwd', 'wrong_session', 'wrong_permission',
+    ['corrupt_json', 'tool_step', 'wrong_cwd', 'wrong_session',
      'denied_actions', 'missing_user_step', 'stderr', 'nonzero_exit'],
 )
 def test_fallback_absent_model_never_masks_protocol_tool_permission_or_target_failures(tmp_path, fault):

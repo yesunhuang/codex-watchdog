@@ -118,11 +118,11 @@ def test_foreign_or_unrecognized_payload_preserves_current_state(configured,fiel
     assert not hook.cursor_path(binding).exists()
 
 
-def test_private_acl_and_modified_hook_are_refused(configured):
+def test_private_acl_is_required_and_native_hook_edits_keep_binding(configured):
     path,binding,reader,transcript=configured
     with pytest.raises(ValueError):hook.load_binding(path,private=lambda p:False)
     Path(binding['hook_file']).write_text('{}',encoding='utf8')
-    with pytest.raises(ValueError):hook.load_binding(path,private=lambda p:True)
+    assert hook.load_binding(path,private=lambda p:True) == binding
 
 
 def test_notification_source_has_no_reply_target_and_claims_once_after_restart(configured):
@@ -190,7 +190,7 @@ def test_corrupt_durable_state_is_retained_and_not_notified(configured,change):
     path,binding,reader,transcript=configured
     append_turn(path,binding,reader,transcript)
     cursor=hook.cursor_path(binding);state=json.loads(cursor.read_text('utf8'))
-    if change=='effect':state['completions'][0]['effect_fingerprint']='f'*64
+    if change=='effect':state['completions'][0]['effect_fingerprint']=''
     elif change=='native-control':state['completions'][0]['native_control']=True
     elif change=='bool-schema':state['schema_version']=True
     elif change=='cursor':state['cursor']['pending']='yes'

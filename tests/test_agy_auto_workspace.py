@@ -42,7 +42,7 @@ def enabled(backend,grant,tmp_path,monkeypatch):
     fresh=copy.deepcopy(grant);fresh['instruction_reference']='new explicit workspace consent'
     control=tmp_path/'auto-control'
     result=authority.enable(control,backend,fresh,provider['channel'],fresh['instruction_reference'])
-    assert result['future_sessions_require_fresh_identity_handshake'] is True
+    assert result['status']=='workspace_auto_enabled'
     return control,authority.consent(control),backend
 
 
@@ -57,13 +57,13 @@ def test_workspace_consent_is_new_authority_not_session_grants_or_provider_effec
     with pytest.raises(AgentUnavailable,match='runtime_owned_by_another_agent_kind'):require_runtime_kind(control,'codex')
 
 
-def test_workspace_handshake_text_parser_proves_actual_request_review_without_relaxing_coding(tmp_path):
+def test_native_text_parser_observes_current_permissions_and_keeps_tool_and_error_verification(tmp_path):
     from test_agy_native import stream
     from codex_watchdog.agy_native import parse_capture
     cid=str(uuid.uuid4());rows=stream(cid)
     rows[0]['init'].update(cwd=str(tmp_path),permission_mode='request-review')
     data=('\n'.join(json.dumps(row) for row in rows)+'\n').encode()
-    assert parse_capture(data,b'',0,expected_session=cid,cwd=tmp_path)['outcome']=='uncertain'
+    assert parse_capture(data,b'',0,expected_session=cid,cwd=tmp_path)['outcome']=='completed'
     parser=lambda value,stderr=b'':auto.WorkspaceIdentityNative.parse_result(SimpleNamespace(cwd=tmp_path),value,stderr,0,cid)
     result=parser(data)
     assert result['outcome']=='completed' and result['permission_mode']=='request-review' and result['coding_tools']==[]
@@ -91,12 +91,14 @@ def test_opt_out_preserves_consent_and_state_and_blocks_activation(enabled):
     assert authority.consent(control,enabled=False)==value
 
 
-@pytest.mark.parametrize('fault',['owner','moved_root','different_grant_reference'])
+@pytest.mark.parametrize('fault',['owner','moved_root','control_marker'])
 def test_foreign_or_moved_authority_fails_closed(enabled,fault):
     control,value,qualified=enabled
     if fault=='owner':value['owner']={}
     elif fault=='moved_root':value['root']['inode']+=1
-    else:value['grant']['instruction_reference']='unauthorized'
+    else:
+        marker=json.loads((control/'agent-runtime.json').read_text('utf-8'))
+        InstructionStore._atomic_json(control/'agent-runtime.json',dict(marker,consent_id=str(uuid.uuid4())))
     InstructionStore._atomic_json(control/'consent.json',value)
     with pytest.raises(AgentUnavailable):authority.consent(control)
 
@@ -105,8 +107,8 @@ def new_target(enabled,monkeypatch,cid=None):
     control,value,qualified=enabled;cid=cid or str(uuid.uuid4())
     root=Path(value['root']['path']);holder=dict(pid=12345,birth='owned',image=value['executable'])
     child=SimpleNamespace(configuration_version=2,cwd=root,preflight=lambda:None,
-        executable=Path(value['executable']),executable_sha256=value['executable_sha256'],
-        configuration_sha256=value['configuration_sha256'],session_policy=lambda:__import__('codex_watchdog.agy_workspace',fromlist=['policy']).policy(value['grant']))
+        executable=Path(value['executable']),executable_sha256=value.get('executable_sha256'),
+        configuration_sha256=value.get('configuration_sha256'),session_policy=lambda:__import__('codex_watchdog.agy_workspace',fromlist=['policy']).policy(value['grant']))
     vendor=lambda *args,**kwargs:dict(idle=True,step_count=10,last_user_step_index=4)
     monkeypatch.setattr(agy_enrollment,'vendor_session',vendor)
     monkeypatch.setattr(agy_enrollment,'interactive_owner',lambda *args:holder)
@@ -117,27 +119,27 @@ def new_target(enabled,monkeypatch,cid=None):
     return cid,item,child
 
 
-def test_fresh_activation_is_distinct_and_keeps_qualification_truthful(enabled,monkeypatch):
+def test_fresh_activation_keeps_native_identity_without_a_diagnostic_model_turn(enabled,monkeypatch):
     control,value,qualified=enabled;cid,item,child=new_target(enabled,monkeypatch)
-    from codex_watchdog import agy_presence
+    from codex_watchdog import agy_presence,agy_commands
     monkeypatch.setattr(agy_presence,'busy',lambda cid:False)
     monkeypatch.setattr(auto,'vendor_session',lambda *args:dict(idle=True,step_count=10))
     monkeypatch.setattr(auto,'process_identity',lambda pid:(_ for _ in ()).throw(AgentUnavailable('headless_process_unavailable')))
     monkeypatch.setattr(auto,'native',lambda value,**kwargs:child)
-    def run(prompt,*,session,before_feed,capture_sink):
-        assert session==cid
-        before_feed(dict(pid=34567,birth='new-child'))
-        capture_sink(dict(fixture=True))
-        return dict(outcome='completed',response=prompt.split()[-1],coding_tools=[],model=MODEL,
-            native_user_step_index=10,native_response_step_index=11,stdout_sha256='b'*64,stderr_sha256='c'*64)
-    child.run=run
+    child.run=lambda *a,**kw:pytest.fail('activation must not spend a diagnostic model turn')
     assert auto.activate(control,value,cid,item)['status']=='ready'
     managed=agy_headless.HeadlessBackend(Path(item['runtime']))
     result=authority.require(managed)
-    assert result['qualification_conversation']==qualified.target.thread_id!=cid
-    assert result['per_session_identity_proved'] and result['repeated_per_session_code_tests'] is False
-    assert 'coding_acceptance_sha256' not in managed.binding
-    with pytest.raises(FileExistsError):auto.activate(control,value,cid,item)
+    assert managed.target.thread_id==cid!=qualified.target.thread_id
+    assert managed.queue.summary()=={} and managed.native.session_policy() is None
+    assert managed.binding['first_native_completion_required'] is True
+    notifier=SimpleNamespace(notify=lambda *a:pytest.fail('no native completion yet'))
+    assert agy_commands._lifecycle(managed,notifier)['status']=='awaiting_first_native_completion'
+    assert not (managed.directory/'workspace-activation.capture.json').exists()
+    assert not (managed.directory/'workspace-activation.result.json').exists()
+    before=managed.binding_path.read_bytes()
+    assert auto.activate(control,value,cid,item)['native_call_sent'] is False
+    assert managed.binding_path.read_bytes()==before
     authority.disable(control)
     with pytest.raises(AgentUnavailable,match='auto_disabled'):authority.require(managed)
 
@@ -151,7 +153,7 @@ def test_active_native_holder_defers_before_any_handshake_claim(enabled,monkeypa
     assert not (Path(item['runtime'])/'agy-headless/workspace-activation.claim.json').exists()
 
 
-def test_failed_or_crash_left_claim_never_runs_native_again(enabled,monkeypatch):
+def test_historical_diagnostic_claim_is_preserved_without_replaying_native(enabled,monkeypatch):
     control,value,qualified=enabled;cid,item,child=new_target(enabled,monkeypatch)
     from codex_watchdog import agy_presence
     monkeypatch.setattr(agy_presence,'busy',lambda cid:False)
@@ -162,7 +164,9 @@ def test_failed_or_crash_left_claim_never_runs_native_again(enabled,monkeypatch)
     child.run=lambda *a,**k:pytest.fail('must not replay a claim')
     observer=auto.WorkspaceObserver(control);observer._activate(value,cid,item)
     with auto.database(control) as db:state,payload=db.execute('SELECT state,payload FROM sessions WHERE cid=?',(cid,)).fetchone()
-    assert state=='activation_uncertain' and claim.read_text()=='uncertain retained claim'
+    assert state=='ready' and claim.read_text()=='uncertain retained claim'
+    managed=agy_headless.HeadlessBackend(Path(item['runtime']))
+    assert managed.queue.summary()=={} and managed.binding['first_native_completion_required'] is True
 
 
 def test_history_independent_pending_query_and_malformed_parent_do_not_starve_healthy(enabled,monkeypatch):
@@ -182,8 +186,8 @@ def test_observation_keeps_multiple_exact_targets_and_skips_foreign_idle_and_dup
     control,value,qualified=enabled;root=Path(value['root']['path']);(control/'targets').mkdir()
     foreign,unowned,first,second=[str(uuid.uuid4()) for _ in range(4)]
     child=SimpleNamespace(configuration_version=2,cwd=root,preflight=lambda:None,
-        executable=Path(value['executable']),executable_sha256=value['executable_sha256'],
-        configuration_sha256=value['configuration_sha256'],session_policy=lambda:__import__('codex_watchdog.agy_workspace',fromlist=['policy']).policy(value['grant']))
+        executable=Path(value['executable']),executable_sha256=value.get('executable_sha256'),
+        configuration_sha256=value.get('configuration_sha256'),session_policy=lambda:__import__('codex_watchdog.agy_workspace',fromlist=['policy']).policy(value['grant']))
     holder=dict(pid=12345,birth='fixture-native',image=value['executable'])
     monkeypatch.setattr(auto,'native',lambda value:child)
     monkeypatch.setattr(auto,'current_native_owner',lambda cid,child:None if cid==unowned else holder)
@@ -206,3 +210,17 @@ def test_observation_keeps_multiple_exact_targets_and_skips_foreign_idle_and_dup
     auto.observe(control,value)
     assert before==[(Path(json.loads(row[2])['runtime'])/'agy-headless/binding.json').read_bytes() for row in rows]
     assert not list(control.glob('targets/*/agy-headless/workspace-activation.claim.json'))
+
+
+@pytest.mark.parametrize('error',['headless_current_native_identity_ambiguous','headless_process_reader_failed'])
+def test_activation_refuses_current_owner_uncertainty_without_native_call(enabled,monkeypatch,error):
+    control,value,qualified=enabled;cid,item,child=new_target(enabled,monkeypatch)
+    from codex_watchdog import agy_presence
+    monkeypatch.setattr(agy_presence,'busy',lambda cid:False)
+    monkeypatch.setattr(auto,'vendor_session',lambda *args:dict(idle=True,step_count=10))
+    monkeypatch.setattr(auto,'native',lambda value,**kwargs:child)
+    monkeypatch.setattr(auto,'process_identity',lambda pid:(_ for _ in ()).throw(AgentUnavailable(error)))
+    child.run=lambda *a,**kw:pytest.fail('no model call on uncertain native owner')
+    before=(Path(item['runtime'])/'agy-headless/binding.json').read_bytes()
+    with pytest.raises(AgentUnavailable,match=error):auto.activate(control,value,cid,item)
+    assert (Path(item['runtime'])/'agy-headless/binding.json').read_bytes()==before

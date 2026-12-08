@@ -1,5 +1,14 @@
 # Codex WatchDog development guidelines
 
+## Native permission ownership
+
+WatchDog locates sessions, monitors Git and relays authorized output. The native
+Gemini CLI owns tools, Git approval, mode and sandbox. Do not inject frozen
+permission settings or require content-hash qualification after ordinary changes.
+Retain exact UUID/root/current-user/writer custody and authenticated route keys.
+Use stable native/provider effect IDs; old terminal claims never replay. Legacy
+content hashes are inert. Distribution checksums remain offline release evidence.
+
 ## Output verification and delivery
 
 Deliver recoverable actual native output even when execution is unverified or

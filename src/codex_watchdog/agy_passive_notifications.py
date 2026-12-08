@@ -116,7 +116,7 @@ class ActivityNotices:
         if current!=previous or idle!=bool(row[1]):
             pending=None
             if idle:
-                fingerprint=sha(encoded(dict(identity=identity,cursor=current,activity='idle')).encode())
+                fingerprint=cid+':'+str(current[0])+':'+str(current[1])+':idle'
                 if db.execute('SELECT 1 FROM claims WHERE fingerprint=?',(fingerprint,)).fetchone() is None:
                     value=dict(schema_version=1,identity=identity,cursor=current,
                         fingerprint=fingerprint,source_born=self.clock(),
@@ -197,8 +197,7 @@ class ActivityNotices:
                     if (value['identity']!=session_identity(consent,cid) or cursor(native,cid)!=value['cursor']
                             or not native['idle'] or not 0<=self.clock()-value['source_born']<=72*3600):
                         raise AgentUnavailable('observer_notice_no_longer_current')
-                    if (value['fingerprint']!=sha(encoded(dict(identity=value['identity'],cursor=value['cursor'],activity='idle')).encode())
-                            or value['message']!='Conversation '+cid+' was observed idle. Open its native terminal for details.'):
+                    if value['message']!='Conversation '+cid+' was observed idle. Open its native terminal for details.':
                         raise AgentUnavailable('observer_notice_payload_changed')
                 except (AgentUnavailable,OSError,ValueError,TypeError,KeyError,sqlite3.Error,RecursionError,OverflowError):
                     with db:db.execute('UPDATE sessions SET pending=NULL WHERE cid=?',(cid,))
@@ -208,7 +207,7 @@ class ActivityNotices:
                     event_type='agy_cli_activity_idle',transition_fingerprint=fingerprint,
                     subject='Antigravity CLI activity changed',message=value['message'],
                     source_born=value['source_born'],source_observer=True)
-                digest=sha(encoded(dict(identity=value['identity'],cursor=value['cursor'],message=value['message'])).encode())
+                digest=fingerprint  # legacy column stores the stable native-event identifier
                 with db:
                     inserted=db.execute('INSERT OR IGNORE INTO claims VALUES(?,?,?,?)',
                         (fingerprint,digest,self.clock(),'claimed')).rowcount

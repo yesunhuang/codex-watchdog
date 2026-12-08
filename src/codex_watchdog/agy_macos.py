@@ -16,7 +16,7 @@ import time
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, vendor_session
-from .agy_native import executable_hash
+from .agy_native import executable_hash  # legacy import; not used for custody
 from .agy_presence import busy, presence_path
 from .antigravity_hook import safe_path
 from .antigravity_windows import private_path, trusted_tool_path
@@ -35,8 +35,7 @@ def _identity(path, *, directory=False, tool=False):
     if (not correct_type or not (trusted_tool_path(path) if tool else private_path(path))
             or not directory and value.st_nlink != 1):
         _refuse('path_untrusted')
-    return (value.st_dev, value.st_ino, value.st_uid, value.st_mode,
-            value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+    return (value.st_dev, value.st_ino, value.st_uid, value.st_mode)
 
 
 def _image(pid):
@@ -91,8 +90,8 @@ def process_snapshot(pid):
                 cwd_identity=list(cwd_identity[:4]))
 
 
-def qualify_owned_launch(executable, workspace, expected_sha256, *, child=None):
-    """Qualify a Google-signed owned headless child, never an existing TUI.
+def qualify_owned_launch(executable, workspace, expected_sha256=None, *, child=None):
+    """Verify an owned headless child address, never an existing TUI.
 
     Called before launch and again before the owning parent feeds stdin.
     This grants no tools and never acquires another conversation's writer lock.
@@ -102,16 +101,8 @@ def qualify_owned_launch(executable, workspace, expected_sha256, *, child=None):
     executable, workspace = safe_path(executable), safe_path(workspace)
     image = _identity(executable, tool=True)
     root = _identity(workspace, directory=True)
-    if executable_hash(executable) != expected_sha256:
-        _refuse('executable_changed')
-    requirement = '=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"'
-    checked = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R', requirement,
-        str(executable)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, timeout=10, check=False)
-    if checked.returncode:
-        _refuse('google_signature_unverified')
     result = dict(uid=os.getuid(), executable_identity=list(image), workspace_identity=list(root[:4]),
-                  google_signature_verified=True, owned_child=False)
+                  owned_child=False)
     if child is not None:
         process = process_snapshot(child['pid'])
         if (process['birth'] != child['birth'] or process['image'] != str(executable)
@@ -226,7 +217,7 @@ def authenticate_callback(
     workspace,
     executable,
     *,
-    expected_sha256,
+    expected_sha256=None,
     database=None,
     reader=None,
     callback_pid=None,
@@ -238,7 +229,7 @@ def authenticate_callback(
     Permits direct held native CLI parent (proved by C661) or, only for the
     current frozen process, at most one direct same-image own bootloader parent
     below the held native CLI parent. Resamples held owner, process identities,
-    parent edges, executable SHA, cursor, and stdin pipe after metadata. Never
+    parent edges, cursor, and stdin pipe after metadata. Never
     confers tool policy or managed execution authority.
     """
     try:
@@ -252,8 +243,6 @@ def authenticate_callback(
         if not injected and sys.platform != 'darwin':
             _refuse('platform_unavailable')
         exact_uuid(session)
-        from .agy_model_context import digest
-        digest(expected_sha256)
         workspace, executable = safe_path(workspace), safe_path(executable)
         callback_pid = os.getpid() if callback_pid is None else callback_pid
         if type(callback_pid) is not int or not 0 < callback_pid < 2**31:
@@ -267,14 +256,11 @@ def authenticate_callback(
             else (reader.parent_pid if injected else _darwin_parent_pid)
         )
         vendor_fn = reader.vendor_session if injected and hasattr(reader, 'vendor_session') else vendor_session
-        hash_fn = reader.executable_hash if injected and hasattr(reader, 'executable_hash') else executable_hash
         pipe_fn = stdin_is_pipe if stdin_is_pipe is not None else _stdin_is_pipe
 
         started = time.monotonic()
         if not pipe_fn():
             _refuse('callback_stdin_not_pipe')
-        if hash_fn(executable) != expected_sha256:
-            _refuse('executable_changed')
         before_owner = owner_fn(session, workspace, executable)
         if not isinstance(before_owner, dict) or before_owner.get('sole_held_native_owner') is not True:
             _refuse('native_owner_unavailable')
@@ -323,7 +309,6 @@ def authenticate_callback(
         if (
             after_owner != before_owner
             or after_vendor != before_vendor
-            or hash_fn(executable) != expected_sha256
             or snap_fn(callback_pid) != child
             or ppid_fn(callback_pid) != expected_direct
             or wrapper_changed
@@ -344,7 +329,6 @@ def authenticate_callback(
             native_writer=native_writer,
             native_cursor=native_cursor,
             workspace=before_owner['workspace'],
-            executable_sha256=expected_sha256,
             observed_at=time.time(),
             provenance='authenticated-native-statusline-observation-v1',
             effective_policy_authenticated=False,

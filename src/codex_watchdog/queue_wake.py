@@ -213,7 +213,7 @@ class QueueWakeDispatcher:
                 from .control_state import control_git_retirement_lock, control_git_retirement_read
                 scope.enter_context(control_git_retirement_lock(self.codex_home, instruction_id))
                 retirement = control_git_retirement_read(
-                    self.codex_home, instruction_id, thread_id, prompt_sha256=sha256_text(prompt))
+                    self.codex_home, instruction_id, thread_id, prompt_sha256=None)
                 if retirement is not None:
                     return QueueReceipt(instruction_id, thread_id, "rejected", "",
                                         "git_wake_retired_no_replay", 1)
@@ -239,10 +239,10 @@ class QueueWakeDispatcher:
                 if (source == "remote_git" and prompt == REMOTE_UPDATE_PROMPT
                         and control_wake_attempt_read(
                             self.codex_home, instruction_id, thread_id,
-                            sha256_text(prompt)) is None):
+                            None) is None):
                     try:
                         queued = pending_git_wake(
-                            self._select_queue_database(), thread_id, sha256_text(prompt))
+                            self._select_queue_database(), thread_id, instruction_id)
                     except GitQueueUnknown as exc:
                         return QueueReceipt(instruction_id, thread_id, "deferred", "", str(exc), 0)
                     if queued is not None:
@@ -265,8 +265,7 @@ class QueueWakeDispatcher:
         thread_id = _canonical_uuid(thread_id, "thread id")
         instruction_id = validate_instruction_id(instruction_id)
         prompt = validate_prompt(prompt)
-        digest = sha256_text(prompt)
-        marker = f"[CODEX_WATCHDOG_WAKE id={instruction_id} sha256={digest}]"
+        marker = f"[CODEX_WATCHDOG_WAKE id={instruction_id}]"
         database = self._select_queue_database()
         baseline_revision = None
         if database is not None:
@@ -290,8 +289,7 @@ class QueueWakeDispatcher:
             if record_path.exists():
                 existing = json.loads(record_path.read_text(encoding="utf-8"))
                 if (
-                    existing.get("prompt_sha256") != digest
-                    or existing.get("thread_id") != thread_id
+                    existing.get("thread_id") != thread_id
                     or existing.get("source") != source
                 ):
                     raise InstructionCollisionError(
@@ -303,9 +301,9 @@ class QueueWakeDispatcher:
                 existing_record = existing
                 # Adopt compatible pre-upgrade receipts into the shared ID
                 # reservation without changing their delivery evidence.
-                control_wake_attempt_claim(self.codex_home, instruction_id, thread_id, digest)
+                control_wake_attempt_claim(self.codex_home, instruction_id, thread_id)
             else:
-                attempt = control_wake_attempt_claim(self.codex_home, instruction_id, thread_id, digest)
+                attempt = control_wake_attempt_claim(self.codex_home, instruction_id, thread_id)
                 if attempt["duplicate"]:
                     return QueueReceipt(instruction_id, thread_id, "uncertain", "",
                                         "wake_attempt_already_claimed", 1, deduplicated=True)
@@ -314,7 +312,6 @@ class QueueWakeDispatcher:
                     "instruction_id": instruction_id,
                     "thread_id": thread_id,
                     "source": source,
-                    "prompt_sha256": digest,
                     "state": "dispatching",
                     "created_at": utc_now(),
                     "queue_database": str(database) if database is not None else None,
@@ -393,9 +390,7 @@ class QueueWakeDispatcher:
         record.update(
             state=status,
             completed_at=utc_now(),
-            stdout_sha256=sha256_text(stdout) if stdout else None,
             stdout_chars=len(stdout),
-            stderr_sha256=sha256_text(stderr) if stderr else None,
             stderr_chars=len(stderr),
             returncode=returncode,
             queue_message_id=queue_message_id,
@@ -411,7 +406,6 @@ class QueueWakeDispatcher:
                 "session_id": thread_id,
                 "instruction_id": instruction_id,
                 "instruction_source": source,
-                "instruction_sha256": digest,
                 "queue_message_id": queue_message_id,
             }
         )
@@ -597,7 +591,7 @@ class QueueWakeDispatcher:
     def _marker(record: Dict[str, Any]) -> str:
         return (
             "[CODEX_WATCHDOG_WAKE "
-            f"id={record.get('instruction_id')} sha256={record.get('prompt_sha256')}]"
+            f"id={record.get('instruction_id')}]"
         )
 
     @classmethod
@@ -612,7 +606,6 @@ class QueueWakeDispatcher:
         rollout_path = record.get("rollout_path")
         baseline = record.get("rollout_baseline_offset")
         thread_id = record.get("thread_id")
-        digest = record.get("prompt_sha256")
         instruction = record.get("instruction_id")
         if (
             not isinstance(rollout_path, str)
@@ -620,7 +613,6 @@ class QueueWakeDispatcher:
             or not isinstance(thread_id, str)
             or _UUID.fullmatch(thread_id) is None
             or str(uuid.UUID(thread_id)) != thread_id
-            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
             or not isinstance(instruction, str)
         ):
             return None
@@ -631,7 +623,8 @@ class QueueWakeDispatcher:
             if _UUID.fullmatch(candidate) is not None and str(uuid.UUID(candidate)) == candidate:
                 resumed_turn = candidate
 
-        prefix = cls._marker(record) + "\n"
+        prefix = re.compile(r"\A\[CODEX_WATCHDOG_WAKE id=" + re.escape(instruction)
+            + r"(?: sha256=[^\]\r\n]+)?\]\n")
         started_turns = set()
         message_turns = set()
         proven_turns = set()
@@ -698,12 +691,8 @@ class QueueWakeDispatcher:
                         if not isinstance(part, dict) or part.get("type") != "text":
                             continue
                         text = part.get("text")
-                        if not isinstance(text, str) or not text.startswith(prefix):
+                        if not isinstance(text, str) or prefix.match(text) is None:
                             continue
-                        prompt = text[len(prefix):]
-                        if (sha256_text(prompt) != digest
-                                and not (prompt.endswith("\n") and sha256_text(prompt[:-1]) == digest)):
-                            continue  # Only the proven single appended LF is tolerated.
                         message_turns.add(turn)
                         if len(message_turns) > 1:
                             return None  # The same wake cannot identify competing turns.

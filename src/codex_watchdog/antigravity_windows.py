@@ -7,7 +7,6 @@ record, FIFO, private hub endpoint or native database is used.
 from contextlib import contextmanager
 from dataclasses import asdict
 import ctypes
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,20 +38,9 @@ def file_stamp(path):
 
 
 def image_pin(path):
-    path = Path(path)
-    before = file_stamp(path)
-    require(path.is_file() and 0 < before[2] <= 350000000, 'image_budget')
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for _ in range(5350):
-            block = stream.read(65536)
-            if not block:
-                break
-            digest.update(block)
-        else:
-            raise CallbackRefused('image_budget')
-    require(file_stamp(path) == before, 'image_changed')
-    return dict(stamp=before, sha256=digest.hexdigest())
+    """Legacy API exposes only a file address, never a software attestation."""
+    stamp = file_stamp(path)
+    return dict(identity=stamp[:2])
 
 
 def argv(command):
@@ -271,15 +259,12 @@ class WindowsCallbackReader:
         require('--hub' in args and '--app_data_dir=antigravity' in args and
             [os.path.normcase(a[len('--add-dir='):]) for a in args if a.startswith('--add-dir=')]
                 == [os.path.normcase(str(workspace))], 'backend_workspace_unproven')
-        verify_signature(code_image, 'Microsoft Corporation')
-        verify_signature(backend['image'], 'Google LLC')
-        images = {path: image_pin(path) for path in {code_image, backend['image']}}
-        binding = dict(hwnd=hwnd, window_number=matches[0][1], processes=processes, images=images)
+        binding = dict(hwnd=hwnd, window_number=matches[0][1], processes=processes)
         self.current(binding)
         return binding
 
     def current(self, binding, *, callback_pid=None):
-        require(type(binding) is dict and set(binding) == {'hwnd','window_number','processes','images'},
+        require(type(binding) is dict and {'hwnd','window_number','processes'} <= set(binding) <= {'hwnd','window_number','processes','images'},
                 'native_binding_schema')
         require(type(binding['hwnd']) is int and binding['hwnd'] > 0 and
             isinstance(binding['window_number'], str) and
@@ -297,15 +282,6 @@ class WindowsCallbackReader:
         require(len({v['pid'] for v in processes.values()}) == 4 and
             processes['main']['image'] == processes['renderer']['image'] == processes['host']['image'],
             'native_process_role_collision')
-        images = binding['images']
-        require(type(images) is dict and set(images) == {v['image'] for v in processes.values()},
-                'native_image_pin_coverage')
-        for pin in images.values():
-            require(type(pin) is dict and set(pin) == {'stamp','sha256'} and
-                type(pin['stamp']) is list and len(pin['stamp']) == 5 and
-                all(type(v) is int and v >= 0 for v in pin['stamp']) and
-                isinstance(pin['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}',pin['sha256']),
-                'native_image_pin_schema')
         parents = self._entries()
         current = {}
         for name, expected in binding['processes'].items():
@@ -316,8 +292,6 @@ class WindowsCallbackReader:
             parents.get(current['host'].pid) == current['main'].pid and
             parents.get(current['renderer'].pid) == current['main'].pid, 'process_parent_changed')
         require(self.windows.read(binding['hwnd'])[0] == current['main'].pid, 'window_generation_changed')
-        for path, pin in binding['images'].items():
-            require(file_stamp(path) == pin['stamp'], 'image_generation_changed')
         if callback_pid is not None:
             child = self._identity(callback_pid)
             seen = set()

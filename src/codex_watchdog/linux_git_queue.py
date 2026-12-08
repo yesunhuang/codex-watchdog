@@ -57,8 +57,7 @@ class LinuxGitQueueStart:
             return None
         parsed = control_courier_payload(head[1])
         prefix = "git:" + sha256_text(workspace.workspace_id)[:16] + ":"
-        if (parsed is None or not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{7,64}", parsed[0])
-                or parsed[1] != sha256_text(REMOTE_UPDATE_PROMPT)):
+        if (parsed is None or not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{7,64}", parsed[0])):
             return None
         path = control_courier_path(self.binding.codex_home, thread, head[0])
         entry = control_read_json(path)
@@ -68,8 +67,8 @@ class LinuxGitQueueStart:
                 or entry.get("kind") != "current_courier"
                 or entry.get("node") != control_node_name() or receipt.get("state") != "enqueued"
                 or identity["thread_id"] != thread or identity["queue_message_id"] != head[0]
-                or parsed != (identity["instruction_id"], identity["prompt_sha256"])
-                or any(entry.get(k) != v for k, v in identity.items())
+                or parsed[0] != identity["instruction_id"]
+                or any(entry.get(k) != v for k, v in identity.items() if k != "prompt_sha256")
                 or control_git_retirement_read(self.binding.codex_home, parsed[0], thread,
                                                prompt_sha256=parsed[1]) is not None):
             return None

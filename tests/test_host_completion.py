@@ -105,7 +105,7 @@ def test_upgrade_baselines_existing_compact_and_tail_without_backfill_then_next_
     assert len(h.sent)==1 and h.store.read()['remote_state']['last_completion_turn']==fresh['turn_id']
 
 
-@pytest.mark.parametrize('fault',['hash','count','session','turn','invocation','repo','oversize','symlink','surrogate'])
+@pytest.mark.parametrize('fault',['count','session','turn','invocation','repo','oversize','symlink','surrogate'])
 def test_bad_output_is_consumed_without_attempt_or_retry_and_next_valid_turn_progresses(host,fault):
     h=host;h.agent.step();h.advance();event,path=h.publish('bad')
     value=json.loads(path.read_text())
@@ -118,7 +118,7 @@ def test_bad_output_is_consumed_without_attempt_or_retry_and_next_valid_turn_pro
         value['last_assistant_message']='\ud800'*12
         path.write_text(json.dumps(value))
     else:
-        key={'hash':'last_output_sha256','count':'last_output_chars','session':'session_id','turn':'turn_id',
+        key={'count':'last_output_chars','session':'session_id','turn':'turn_id',
              'invocation':'invocation_id','repo':'workspace'}[fault]
         value[key]=999 if fault=='count' else 'wrong';control_atomic_json(path,value)
     h.agent.step();assert h.sent==[]
@@ -132,6 +132,14 @@ def test_bad_output_is_consumed_without_attempt_or_retry_and_next_valid_turn_pro
     assert h.store.read()['remote_state']['last_seen_at']
     h.rollouts[0]=None;h.advance();h.publish('good');h.agent.step()
     assert len(h.sent)==1
+
+
+def test_legacy_output_digest_is_inert_and_original_turn_still_sends_once(host):
+    h=host;h.agent.step();h.advance();event,path=h.publish('legacy-hash')
+    value=json.loads(path.read_text());value['last_output_sha256']='obsolete'
+    control_atomic_json(path,value)
+    h.agent.step();h.agent.step();h.restart();h.agent.step()
+    assert len(h.sent)==1 and h.store.read()['remote_state']['last_completion_turn']==event['turn_id']
 
 
 @pytest.mark.parametrize('fault',['session','repo','turn','invocation','future','expired','oversize','malformed','symlink','symlink-loop'])

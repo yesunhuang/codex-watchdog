@@ -201,7 +201,7 @@ class RunOnceService:
             ),
             "service_error": service_error,
         }
-        return sha256_text(json.dumps(stable, sort_keys=True, separators=(",", ":")))
+        return (observation.upstream_oid or observation.head_oid or observation.status) if observation is not None else "service-error:" + str((service_error or {}).get("code", "unknown"))
 
     @staticmethod
     def _error_summary(code: str, error: Exception) -> Dict[str, Any]:
@@ -213,6 +213,6 @@ class RunOnceService:
         detail = f"{error_type}\0{message}"
         return {
             "code": code,
-            "detail_sha256": sha256_text(detail),
+            "detail_sha256": None,
             "detail_chars": len(detail),
         }

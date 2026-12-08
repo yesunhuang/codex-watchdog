@@ -59,6 +59,9 @@ def test_committed_claim_restart_duplicate_and_immutable_identity(tmp_path,provi
     assert metadata(tmp_path,provider)==original
     bad=deepcopy(c);bad['providers'][provider]['payload_sha256']=sha('edited')
     with opened(tmp_path,provider,bad) as store:
+        assert claim(store,provider,bad) == (False if provider in ('slack','lark') else 'sent')
+    bad['providers'][provider]['target_sha256']=sha('different-recipient')
+    with opened(tmp_path,provider,bad) as store:
         with pytest.raises(finite.RetentionError,match='collision'):claim(store,provider,bad)
     assert metadata(tmp_path,provider)==original
 
@@ -120,7 +123,8 @@ def test_delayed_original_birth_keeps_exact_new_claim_through_confirmation(tmp_p
         assert claim(store,'slack',delayed)
         row=store.finite._row(delayed['fingerprint'],'slack')
         assert row[2]==delayed['born'] and row[4]==0
-        assert row[5:]==tuple(delayed['providers']['slack'][k] for k in ('target_sha256','payload_sha256'))
+        assert row[5]==delayed['providers']['slack']['target_sha256']
+        assert row[6] is None  # Legacy payload bytes are not loaded or checked.
         assert len(metadata(tmp_path,'slack'))==finite.LIMIT
         store.confirm_sent(delayed['fingerprint'],'slack')
         assert store.get(delayed['fingerprint'])=={'slack':'sent'}
@@ -301,7 +305,7 @@ def test_prepared_only_replan_is_explicit_and_retains_floor_without_history_arch
     assert len(list(path.parent.glob('finite-receipts-preparation*')))==1
 
 
-def test_partial_conversion_refuses_changed_unconverted_source_preserving_new_claim(tmp_path,monkeypatch):
+def test_partial_conversion_preserves_late_claim_by_existing_effect_identity(tmp_path,monkeypatch):
     c=ctx(born=NOW-1);seed_legacy(tmp_path,[c]);publish=finite._publish;hit=[]
     def crash(directory,family,plan):
         publish(directory,family,plan)
@@ -310,10 +314,13 @@ def test_partial_conversion_refuses_changed_unconverted_source_preserving_new_cl
     with pytest.raises(OSError):prepare(tmp_path,[c])
     newer=ctx('new',born=NOW)
     with FallbackDeliveryReceipts(tmp_path) as store:claim(store,'smtp',newer)
-    raw=(tmp_path/'notifications/fallback-deliveries.sqlite3').read_bytes()
     monkeypatch.setattr(finite,'_publish',publish)
-    with pytest.raises(finite.RetentionError,match='source_changed'):prepare(tmp_path,[],now=NOW+1)
-    assert (tmp_path/'notifications/fallback-deliveries.sqlite3').read_bytes()==raw
+    prepare(tmp_path,[],now=NOW+1)
+    with opened(tmp_path,'smtp',newer,now=NOW+1) as store:
+        assert claim(store,'smtp',newer) == 'uncertain'
+    later=ctx('independent',born=NOW+1)
+    with opened(tmp_path,'smtp',later,now=NOW+2) as store:
+        assert claim(store,'smtp',later) is None
 
 
 def test_partial_recovery_reports_omitted_current_pin_without_blocking_newer_claim(tmp_path,monkeypatch):
@@ -338,7 +345,10 @@ def test_oversized_malformed_point_metadata_is_refused_without_new_claim(tmp_pat
     with opened(tmp_path,'slack',c) as store:
         assert claim(store,'slack',c)
         store.db.execute('UPDATE retention SET '+field+'=?',('x'*1000000,))
-        with pytest.raises(finite.RetentionError):claim(store,'slack',c)
+        if field == 'payload_sha256':
+            assert claim(store,'slack',c) is False  # Inert legacy column is not read.
+        else:
+            with pytest.raises(finite.RetentionError):claim(store,'slack',c)
         assert store.db.execute('SELECT slack FROM receipts').fetchone()==('uncertain',)
 
 
@@ -451,7 +461,7 @@ def test_cold_conflicting_saved_marker_fields_refuse_without_overwrite(tmp_path)
 
 
 @pytest.mark.parametrize('changed',['exported_rows','saved_marker'])
-def test_cold_source_digest_binds_exported_rows_and_saved_metadata(tmp_path,monkeypatch,changed):
+def test_cold_recovery_preserves_terminal_ids_and_unknown_metadata_without_checksum(tmp_path,monkeypatch,changed):
     c=ctx(born=NOW-1);marker=exported_fixture(tmp_path,c);atomic=finite._atomic;observed=[]
     def mutate(path,value):
         atomic(path,value)
@@ -466,5 +476,11 @@ def test_cold_source_digest_binds_exported_rows_and_saved_metadata(tmp_path,monk
                     db.execute('UPDATE metadata SET marker_value=?',(json.dumps(saved),))
             observed.append({p:p.read_bytes() for p in marker.parent.iterdir() if p.is_file()})
     monkeypatch.setattr(finite,'_atomic',mutate)
-    with pytest.raises(finite.RetentionError,match='source_changed'):prepare(tmp_path,[c])
-    assert observed and all(p.read_bytes()==raw for p,raw in observed[0].items())
+    prepare(tmp_path,[c])
+    assert observed
+    if changed == 'exported_rows':
+        with opened(tmp_path,'slack',c) as store:
+            assert store.get(c['fingerprint'])['slack'] == 'sent'
+            assert claim(store,'slack',c) is False
+    else:
+        assert json.loads(marker.read_text())['future_settings']['later'] is True

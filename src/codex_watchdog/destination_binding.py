@@ -82,8 +82,7 @@ class DestinationBinding:
                 f"Session: {target.thread_id}. Reply to this message to reach this exact Codex session.")
             journal = self.relay.thread_store
             try:
-                digest = sha256_text(text + "\0" + chat_id)
-                if journal.prepare_notification(fingerprint, digest) is not None:
+                if journal.prepare_notification(fingerprint, fingerprint) is not None:
                     raise ValueError("binding_hello_already_recorded")
                 response = self.send(text, fingerprint, chat_id)
                 if response.get("chat_id") != chat_id:

@@ -403,7 +403,7 @@ def _completed_native_receipt(authority, args, *, thread=None, instruction=None,
                 queue_message_id="33333333-3333-4333-8333-333333333333", state="enqueued")
 
 
-@pytest.mark.parametrize("mismatch", ["thread", "instruction", "prompt", "unadmitted"])
+@pytest.mark.parametrize("mismatch", ["thread", "instruction", "unadmitted"])
 def test_native_receipt_is_bound_to_exact_admitted_event_before_storage(nodes, mismatch):
     authority, harness, args = _admitted_native_fixture(nodes)
     changes = {}
@@ -411,13 +411,47 @@ def test_native_receipt_is_bound_to_exact_admitted_event_before_storage(nodes, m
         changes["thread"] = "22222222-2222-4222-8222-222222222222"
     elif mismatch == "instruction":
         changes["instruction"] = "slackbot:" + "b" * 40
-    elif mismatch == "prompt":
-        changes["text"] = "A completed but different admitted command."
     evidence = _completed_native_receipt(authority, args, **changes)
     key = "never-admitted-event" if mismatch == "unadmitted" else args["event_key"]
     before = _rows(harness.store.journal.database)
     assert authority.record_native_delivery(harness.store, key, evidence) is False
     assert _rows(harness.store.journal.database) == before
+    assert authority.handoff_safe()
+
+
+def test_duplicate_native_receipt_keeps_original_and_ignores_legacy_content_metadata(nodes):
+    authority, harness, args = _admitted_native_fixture(nodes)
+    evidence = _completed_native_receipt(authority, args)
+    assert authority.record_native_delivery(harness.store, args["event_key"], evidence) is True
+    journal, key = harness.store.journal, sha256_text(args["event_key"])
+    with journal.transaction() as db:
+        proof = journal.get(db, "relay_native_receipts", key)
+        proof["receipt"]["prompt_sha256"] = "legacy content metadata"
+        proof["progress"]["receipt_sha256"] = "legacy receipt metadata"
+        journal.put(db, "relay_native_receipts", key, proof)
+    before = _rows(journal.database)
+    evidence["prompt_sha256"] = "different content metadata"
+    assert authority.record_native_delivery(harness.store, args["event_key"], evidence) is True
+    assert _rows(journal.database) == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("thread_id", "22222222-2222-4222-8222-222222222222"),
+    ("instruction_id", "slackbot:another-original-instruction"),
+    ("queue_message_id", "33333333-3333-4333-8333-444444444444"),
+    ("rollout_baseline_offset", 1),
+    ("rollout_path", "other-rollout"),
+])
+def test_duplicate_native_receipt_refuses_changed_original_identity(nodes, field, value):
+    authority, harness, args = _admitted_native_fixture(nodes)
+    evidence = _completed_native_receipt(authority, args)
+    assert authority.record_native_delivery(harness.store, args["event_key"], evidence) is True
+    before = _rows(harness.store.journal.database)
+    changed = dict(evidence)
+    changed[field] = str(Path(evidence["rollout_path"]).with_name(value)) if field == "rollout_path" else value
+    assert authority.record_native_delivery(harness.store, args["event_key"], changed) is False
+    assert _rows(harness.store.journal.database) == before
+    assert harness.store.claim_reply(**args)[0] is False
     assert authority.handoff_safe()
 
 
@@ -525,12 +559,11 @@ def test_reconcile_above_record_cap_stays_unread_without_skipping_or_reopening(n
     assert Path(receipt["rollout_path"]).read_bytes() == before
 
 
-@pytest.mark.parametrize("mismatch", ["thread", "instruction", "prompt"])
+@pytest.mark.parametrize("mismatch", ["thread", "instruction"])
 def test_persisted_native_proof_is_revalidated_against_original_pending_event(nodes, mismatch):
     authority, harness, args = _admitted_native_fixture(nodes)
     changes = (dict(thread="22222222-2222-4222-8222-222222222222") if mismatch == "thread" else
-               dict(instruction="slackbot:" + "b" * 40) if mismatch == "instruction" else
-               dict(text="Different completed native command."))
+               dict(instruction="slackbot:" + "b" * 40))
     evidence = _completed_native_receipt(authority, args, **changes)
     progress, _ = completion_progress(evidence, budget=0)
     journal = harness.store.journal

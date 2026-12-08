@@ -255,8 +255,7 @@ def test_global_id_collision_and_immutable_birth_across_restart(rig):
     assert claim(rig,"git:one")["born_at"]==first["born_at"]
     with pytest.raises(cs.ControlError,match="collision"):
         claim(rig,"git:one",thread=OTHER)
-    with pytest.raises(cs.ControlError,match="collision"):
-        claim(rig,"git:one",digest="b"*64)
+    assert claim(rig,"git:one",digest="b"*64)["duplicate"]
     assert prepare(rig)["generation"]==result["generation"]
     assert cs.control_wake_attempt_read(rig.home,"git:one",THREAD)["expires_at"]==first["born_at"]+retention.TTL
 
@@ -466,7 +465,7 @@ def test_inventory_repo_must_match_persisted_route_before_retirement(rig):
     assert database(rig).read_bytes()==before
 
 
-@pytest.mark.parametrize("column,value",[("thread_id","x"*200000),("prompt_sha256","x"*200000),
+@pytest.mark.parametrize("column,value",[("thread_id","x"*200000),
     ("born","x"*200000),("expires","x"*200000),("value","x"*200000)],
     ids=lambda value: value if len(value)<64 else "oversized-"+str(len(value)))
 def test_oversized_bad_exact_claim_is_bounded_and_independent_new_claim_progresses(rig,column,value):

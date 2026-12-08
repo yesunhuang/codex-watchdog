@@ -180,21 +180,18 @@ def _wake_route(db, thread):
 
 
 def _wake_recent_read(db, instruction, thread=None, prompt=None):
-    row = db.execute("SELECT " + _wake_text("thread_id",36) + "," + _wake_text("prompt_sha256",64)
-                     + "," + _wake_numeric("born") + "," + _wake_numeric("expires")
-                     + ",CASE WHEN typeof(protected)='integer' THEN protected END," + _wake_text("value",131072) + ","
-                     + "(prompt_sha256 IS NULL OR typeof(prompt_sha256)='text' AND length(CAST(prompt_sha256 AS BLOB))=64) "
-                     "FROM claims WHERE instruction_id=?", (instruction,)).fetchone()
+    row = db.execute("SELECT " + _wake_text("thread_id",36) + ",NULL,"
+                     + _wake_numeric("born") + "," + _wake_numeric("expires")
+                     + ",CASE WHEN typeof(protected)='integer' THEN protected END," + _wake_text("value",131072)
+                     + " FROM claims WHERE instruction_id=?", (instruction,)).fetchone()
     if row is None:
         return None
     try:
         value = json.loads(row[5], object_pairs_hook=_git_retirement_object, parse_constant=_git_retirement_constant)
-        if (row[6] != 1 or not isinstance(value, dict) or type(value.get("schema_version")) is not int
+        if (not isinstance(value, dict) or type(value.get("schema_version")) is not int
                 or value["schema_version"] not in (1, 2) or value.get("kind") != "wake_attempt"
                 or value.get("state") != "claimed" or value.get("instruction_id") != instruction
                 or not _wake_uuid(row[0]) or value.get("thread_id") != row[0]
-                or "prompt_sha256" not in value or value["prompt_sha256"] != row[1]
-                or row[1] is not None and re.fullmatch(r"[0-9a-f]{64}", str(row[1])) is None
                 or type(row[4]) is not int or row[4] not in (0, 1)
                 or row[2] is None and (row[3] is not None or row[4] != 1)
                 or row[2] is not None and (not _wake_number(row[2]) or row[3] != row[2] + _WAKE_TTL)
@@ -204,8 +201,7 @@ def _wake_recent_read(db, instruction, thread=None, prompt=None):
             raise ValueError()
     except (ValueError, TypeError, RecursionError):
         raise ControlError("wake_attempt_record_invalid")
-    if (thread is not None and thread != row[0]
-            or prompt is not None and row[1] is not None and prompt != row[1]):
+    if thread is not None and thread != row[0]:
         raise ControlError("wake_attempt_id_collision")
     return dict(value, retention_schema=1, born_at=row[2], expires_at=row[3], current_pin=bool(row[4]))
 
@@ -307,7 +303,7 @@ def control_wake_attempt_lock(home, instruction_id, thread_id=None, context=None
         mutex.release()
 
 
-def control_wake_attempt_claim(home, instruction_id, thread_id, prompt_sha256,
+def control_wake_attempt_claim(home, instruction_id, thread_id, prompt_sha256=None,
                                origin="dispatch", evidence=None, context=None):
     policy = control_wake_retention_policy(home)
     if policy is None:
@@ -316,8 +312,7 @@ def control_wake_attempt_claim(home, instruction_id, thread_id, prompt_sha256,
     held = vars(threading).get("_watchdog_wake_attempt_held")
     if held is None or str(path) not in getattr(held, "keys", ()):
         raise ControlError("wake_attempt_lock_required")
-    if (not _wake_uuid(thread_id) or origin not in ("dispatch", "legacy")
-            or re.fullmatch(r"[0-9a-f]{64}", str(prompt_sha256)) is None):
+    if not _wake_uuid(thread_id) or origin not in ("dispatch", "legacy"):
         raise ControlError("wake_attempt_identity_invalid")
     with contextlib.closing(_wake_open(home, policy, write=True)) as db:
         route = _wake_route(db, thread_id)
@@ -330,7 +325,7 @@ def control_wake_attempt_claim(home, instruction_id, thread_id, prompt_sha256,
         floor = db.execute("SELECT " + _wake_numeric("floor") + " FROM metadata WHERE slot=1").fetchone()[0]
         _wake_context(context, thread_id, route, now, floor)
         value = dict(schema_version=2, kind="wake_attempt", state="claimed", instruction_id=instruction_id,
-            thread_id=thread_id, prompt_sha256=prompt_sha256, origin="dispatch", born_at=context["born_at"],
+            thread_id=thread_id, origin="dispatch", born_at=context["born_at"],
             expires_at=context["born_at"] + _WAKE_TTL, generation=route["generation"],
             source_kind=context["source_kind"], source_key=context["source_key"])
         if evidence is not None:
@@ -338,7 +333,7 @@ def control_wake_attempt_claim(home, instruction_id, thread_id, prompt_sha256,
         raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if len(raw.encode()) > 131072:
             raise ControlError("wake_attempt_evidence_invalid")
-        db.execute("INSERT INTO claims VALUES(?,?,?,?,?,1,?)", (instruction_id, thread_id, prompt_sha256,
+        db.execute("INSERT INTO claims VALUES(?,?,?,?,?,1,?)", (instruction_id, thread_id, None,
                    value["born_at"], value["expires_at"], raw))
         db.execute("UPDATE sessions SET checked_at=? WHERE thread_id=?", (now, thread_id))
         db.commit()  # Durable reservation precedes the one external attempt.

@@ -26,19 +26,17 @@ from .storage import FileLock,InstructionStore
 
 class WorkspaceIdentityNative(WorkspaceNative):
     def parse_result(self,stdout,stderr,returncode,session,*,expected_model=MODEL,allow_vendor_default=False):
-        if allow_vendor_default:
-            raise AgentUnavailable('headless_coding_attempt_model_not_authorized')
         from .agy_native import parse_capture
         result=parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,
-            expected_permission_mode='request-review',expected_model=expected_model)
+            expected_permission_mode=None,expected_model=expected_model,allow_vendor_default=allow_vendor_default)
         if result['outcome']=='completed':result['coding_tools']=[]  # The text parser rejected every tool event.
         return result
 
 
 def native(value,*,identity_only=False):
     kind=WorkspaceIdentityNative if identity_only else WorkspaceNative
-    child=kind(Path(value['executable']),value['executable_sha256'],
-        value['configuration_sha256'],Path(value['root']['path']),value['grant'])
+    child=kind(Path(value['executable']),value.get('executable_sha256'),
+        value.get('configuration_sha256'),Path(value['root']['path']),value['grant'])
     # No automatic discovery/activation path may force-terminate native writers.
     child.terminate_owned_child=False
     return child
@@ -71,8 +69,7 @@ def explicitly_disabled(control):
     """An authenticated operator opt-out, never an inference from a check error."""
     state=read_json(control/'enabled.json',4096)
     if state.get('enabled') is not False:return False
-    if (state.get('schema_version')!=1
-            or state.get('consent_sha256')!=sha((control/'consent.json').read_bytes())):return False
+    if state.get('schema_version') != 1:return False
     try:consent(control,enabled=False)
     except AgentUnavailable:
         # Match canonical disable(): reducing authority may use the sealed
@@ -141,55 +138,35 @@ def observe(control,value,*,vendor_database=None,limit=8):
     return outcomes
 
 
-def activate(control,value,cid,item):
-    """Fresh identity handshake, not a copied per-session native coding proof."""
+def activate(control, value, cid, item):
+    """Adopt an indexed native identity without a diagnostic model turn."""
     from .agy_presence import busy
-    from .agy_coding_grant import basis
-    backend=HeadlessBackend(Path(item['runtime']));child=native(value,identity_only=True)
+    backend = HeadlessBackend(Path(item['runtime']))
+    child = native(value, identity_only=True)
     with ExitStack() as locks:
-        for path in (reserve_session(backend.binding),backend.directory/'worker.lock',backend.directory/'admission.lock'):
+        for path in (reserve_session(backend.binding), backend.directory/'worker.lock', backend.directory/'admission.lock'):
             locks.enter_context(FileLock(path))
-        consent(control);backend._check_paths();child.preflight()
-        if busy(cid) or not vendor_session(cid,child.cwd)['idle']:
+        consent(control); backend._check_paths(); child.preflight()
+        if busy(cid) or not vendor_session(cid, child.cwd)['idle']:
             return dict(status='waiting')
-        old=item['discovered_native_process']
-        try:
-            if process_identity(old['pid'])==old:return dict(status='waiting')
-        except AgentUnavailable as error:
-            if str(error)!='headless_process_unavailable':raise
-        before=vendor_session(cid,child.cwd);nonce='WATCHDOG_WORKSPACE_IDENTITY_'+uuid.uuid4().hex
-        claim=dict(schema_version=1,target=backend.target.to_dict(),at=time.time(),nonce=nonce,
-            native_before=before,old_native_process=old,automatic_retry=False)
-        with FileLock(control/'control.lock'):
-            consent(control)
-            write_new(backend.directory/'workspace-activation.claim.json',claim)
-            save(control,cid,'activating',item)
-        def before_feed(process):
-            consent(control);backend._check_paths()
-            write_new(backend.directory/'workspace-activation.process.json',process)
-        def capture(value):write_new(backend.directory/'workspace-activation.capture.json',value)
-        result=child.run('This is the explicit workspace opt-in identity handshake for this exact existing session. '
-            'Use no tools, make no file or Git changes. Reply with exactly '+nonce,session=cid,
-            before_feed=before_feed,capture_sink=capture)
-        write_new(backend.directory/'workspace-activation.result.json',result)
-        if (result.get('outcome')!='completed' or result.get('response','').strip()!=nonce
-                or result.get('coding_tools')!=[] or result.get('native_user_step_index',-1)<before['step_count']):
-            raise AgentUnavailable('headless_workspace_auto_handshake_uncertain_no_replay')
-        receipt=dict(schema_version=1,basis=basis(backend,value['grant']),
-            consent_sha256=sha((control/'consent.json').read_bytes()),qualification=value['qualification'],
-            fresh_native_identity=True,coding_tools=[],repeated_per_session_code_tests=False,
-            native_user_step_index=result['native_user_step_index'],native_response_step_index=result['native_response_step_index'],
-            stdout_sha256=result['stdout_sha256'],stderr_sha256=result['stderr_sha256'],model=result.get('model'),at=time.time())
-        write_new(backend.directory/'workspace-activation.json',receipt)
-        previous=backend.binding_path.read_bytes()
-        with (backend.directory/'binding.before-workspace-activation.json').open('xb') as stream:stream.write(previous)
-        marker=dict(control=str(control),consent_sha256=receipt['consent_sha256'],
-            activation_sha256=sha((backend.directory/'workspace-activation.json').read_bytes()))
-        InstructionStore._atomic_json(backend.binding_path,dict(backend.binding,workspace_auto_acceptance=marker))
-        register(HeadlessBackend(backend.runtime),previous_binding_sha256=sha(previous))
-        require(HeadlessBackend(backend.runtime))
-        save(control,cid,'ready',item)
-        return dict(status='ready',session=cid)
+        old = item.get('discovered_native_process')
+        if old is not None:
+            try:
+                if process_identity(old['pid']) == old:
+                    return dict(status='waiting')
+            except AgentUnavailable as error:
+                if str(error) != 'headless_process_unavailable':
+                    raise
+        # The real first queued task supplies output. Never send a synthetic reply invitation.
+        marker = dict(control=str(control), consent_id=value['consent_id'])
+        InstructionStore._atomic_json(backend.binding_path, dict(backend.binding,
+            workspace_auto_acceptance=marker, first_native_completion_required=True))
+        changed = HeadlessBackend(backend.runtime)
+        register(changed)
+        require(changed)
+        save(control, cid, 'ready', item)
+        return dict(status='ready', session=cid, native_call_sent=False,
+            native_settings_owned=True, first_native_completion_required=True)
 
 
 def _canonical_notifier(backend):
@@ -292,7 +269,7 @@ def launch_managed_session(
     def duplicate_request():
         claimed = read_json(claim_path, 8192)
         expected = dict(request_id=req_id, mode=request_mode,
-                        conversation_id=cid, model=model, effort=effort, prompt_sha256=sha(prompt.encode()))
+                        conversation_id=cid, model=model, effort=effort)
         if any(claimed.get(key) != field for key, field in expected.items()):
             raise AgentUnavailable('headless_workspace_request_identity_changed')
         if receipt_path.exists():
@@ -321,11 +298,11 @@ def launch_managed_session(
         from .agy_existing_native import ExistingNativeQualified
         child = ExistingNativeQualified(
             Path(value['executable']),
-            value['executable_sha256'],
-            value['configuration_sha256'],
+            value.get('executable_sha256'),
+            value.get('configuration_sha256'),
             ws,
             expected_workspace_identity=value['root'],
-            expected_context_sha256=value['workspace_context_sha256'],
+
             native_policy=value['native_policy'],
             timeout=timeout,
             vendor_database=vdb,
@@ -333,11 +310,11 @@ def launch_managed_session(
     else:
         child = ExternalConsentedNative(
             Path(value['executable']),
-            value['executable_sha256'],
-            value['configuration_sha256'],
+            value.get('executable_sha256'),
+            value.get('configuration_sha256'),
             ws,
             expected_workspace_identity=value['root'],
-            expected_context_sha256=value['workspace_context_sha256'],
+
             effort=effort,
             timeout=timeout,
             configuration_version=3,
@@ -346,7 +323,6 @@ def launch_managed_session(
     child.terminate_owned_child = False
     child.preflight()
     qualify_owned_native(child)
-    consent_sha = sha((control / 'consent.json').read_bytes())
 
     if cid is not None:
         target_runtime = targets_dir / cid
@@ -355,8 +331,6 @@ def launch_managed_session(
             backend = HeadlessBackend(target_runtime)
             require(backend)
             backend._check_paths()
-            if backend.binding['model'] != model or backend.binding['effort'] != effort:
-                raise AgentUnavailable('headless_existing_enrollment_binding_changed')
         elif is_existing_native:
             raise AgentUnavailable('headless_existing_native_target_not_migrated')
         else:
@@ -381,9 +355,9 @@ def launch_managed_session(
                 version=value['cli_version'],
                 model=model,
                 effort=effort,
-                workspace_context_sha256=value['workspace_context_sha256'],
+
                 vendor_database=vdb,
-                workspace_auto_acceptance=dict(control=str(control), consent_sha256=consent_sha),
+                workspace_auto_acceptance=dict(control=str(control)),
             )
             backend = HeadlessBackend(target_runtime)
             register(backend)
@@ -430,7 +404,7 @@ def launch_managed_session(
                         model=model,
                         effort=effort,
                         target=backend.target.to_dict(),
-                        prompt_sha256=sha(prompt.encode()),
+
                         at=float(clock()),
                         automatic_retry=False,
                     ),
@@ -494,7 +468,7 @@ def launch_managed_session(
                 pre_launch_watermark=pre_launch_watermark,
                 model=model,
                 effort=effort,
-                prompt_sha256=sha(prompt.encode()),
+
                 at=float(clock()),
                 automatic_retry=False,
             ),
@@ -570,10 +544,10 @@ def launch_managed_session(
         version=value['cli_version'],
         model=model,
         effort=effort,
-        workspace_context_sha256=value['workspace_context_sha256'],
+
         request_id=req_id,
         vendor_cursor=vendor_cursor,
-        workspace_auto_acceptance=dict(control=str(control), consent_sha256=consent_sha),
+        workspace_auto_acceptance=dict(control=str(control)),
         generation=generation,
     )
     backend = HeadlessBackend(target_runtime)
@@ -616,7 +590,7 @@ def launch_managed_session(
         notification_results=notification_results,
         notification_attempted=notification_results is not None,
         work_result=work_result,
-        response_sha256=native_result['response_sha256'],
+
         at=float(clock()),
         automatic_retry=False,
     )

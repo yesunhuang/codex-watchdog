@@ -476,16 +476,14 @@ class SlackReplyRelay(ExactThreadRelay):
         access = self._get_session_access()
         source_key = SlackThreadStore.thread_key(channel_id, thread_ts)
         message_key = channel_id + "\0" + message_ts
-        identity = dict(channel=channel_id, thread_ts=thread_ts, message_ts=message_ts,
-                        user=user_id, text_sha256=sha256_text(text), target=mapping.target.to_dict())
-        fingerprint = sha256_text(json.dumps(identity, sort_keys=True, separators=(",", ":")))
+        fingerprint = stable_event_id
         admission = access.make_admission(source_key, user_id, mapping.target,
                                          event_key=stable_event_id, message_key=message_key)
         try:
             claimed, previous_status = self.thread_store.claim_reply(
                 event_key=stable_event_id, channel_id=channel_id, thread_ts=thread_ts,
                 instruction_id=instruction_id, text=text, admission=admission,
-                message_key=message_key, payload_sha256=fingerprint)
+                message_key=message_key, payload_sha256=fingerprint, user_id=user_id)
         except StoreBusyError:
             return SlackReplyResult("deferred")  # No claim or admission occurred.
         except Exception as exc:
@@ -598,13 +596,7 @@ class SlackReplyRelay(ExactThreadRelay):
                     principal = recorded[0]
                 else:
                     principal = verifier.bot(mentioned)
-            fingerprint = sha256_text(json.dumps(dict(
-                kind="slack_bot_control", source=source_key, user=user,
-                target=mapping.target.to_dict(), operation=operation,
-                principal=principal.to_dict() if principal else None,
-                text_sha256=sha256_text(event["text"]),
-                message_ts=event["ts"], receiving=context.to_dict()),
-                sort_keys=True, separators=(",", ":")))
+            fingerprint = event_key
             result = access.control(event_key=event_key,
                 message_key=event["channel"] + "\0" + event["ts"],
                 source_key=source_key, user_id=user, operation=operation,
@@ -681,12 +673,7 @@ class SlackReplyRelay(ExactThreadRelay):
         try:
             event_key = self._event_key(event, event_id)
             message_key = channel + "\0" + timestamp
-            fingerprint = sha256_text(json.dumps(dict(
-                kind="slack_bot_instruction", principal=principal.to_dict(),
-                receiving=context.to_dict(), request_id=request_id,
-                channel=channel, parent=parent, timestamp=timestamp,
-                target=mapping.target.to_dict(), text_sha256=sha256_text(event["text"])),
-                sort_keys=True, separators=(",", ":")))
+            fingerprint = event_key
             source_key = self.thread_store.thread_key(channel, parent)
             receipt_context = BotReceiptContext(source_key, principal, mapping.target,
                 request_id, event_key, message_key, fingerprint)
@@ -836,16 +823,7 @@ class SlackReplyRelay(ExactThreadRelay):
                         return SlackReplyResult("rejected_route_command",
                                                workspace_id=mapping.target.workspace_id)
 
-        # Build deterministic payload fingerprint including command text hash.
-        identity: Dict[str, Any] = {
-            "provider": "slack", "channel": channel_id, "thread_ts": thread_ts,
-            "message_ts": message_ts, "user": user_id,
-            "operation": operation, "delegate": delegate_id,
-            "target": mapping.target.to_dict(),
-            "text_sha256": sha256_text(text),
-        }
-        payload_sha256 = sha256_text(
-            json.dumps(identity, sort_keys=True, separators=(",", ":")))
+        payload_sha256 = stable_event_id  # Legacy parameter: stable event identity.
         try:
             result = access.apply(
                 event_key=stable_event_id, message_key=message_key,

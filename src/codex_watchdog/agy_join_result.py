@@ -7,9 +7,10 @@ No native invocation, host callback or credential/transport code lives here.
 import copy
 import json
 import re
+import uuid
 
 from .agent_dispatch import AgentUnavailable
-from .agy_native import MAX_NATIVE_EVENTS, parse_capture, recoverable_output, sha
+from .agy_native import MAX_NATIVE_EVENTS, parse_capture, recoverable_output
 from .antigravity_hook import decode
 
 
@@ -39,44 +40,27 @@ def capabilities(value):
 
 
 def native_turn_timeout(native_policy):
-    """Only a pinned qualified peer may opt into a longer bounded turn."""
-    if native_policy.get('schema_version') not in (2, 3):
+    """A resource bound is not native tool authorization."""
+    if native_policy.get('schema_version') not in (2,3,4):
         return 120
-    cap = capabilities(native_policy['capabilities'])
-    if not cap['git_wake']:
-        return 120
-    return cap.get('turn_budget', {}).get('timeout_seconds', 300)
+    cap = native_policy.get('capabilities', {})
+    budget = cap.get('turn_budget', {}) if isinstance(cap,dict) else {}
+    timeout = budget.get('timeout_seconds') if isinstance(budget,dict) else None
+    return timeout if type(timeout) is int and 300 <= timeout <= 7200 else 300
+
 
 
 def native_stdout_limit(native_policy):
-    if native_policy.get('schema_version') not in (2, 3):
-        return 262144
-    return capabilities(native_policy['capabilities']).get('turn_budget', {}).get('stdout_bytes', 262144)
+    cap = native_policy.get('capabilities', {})
+    budget = cap.get('turn_budget', {}) if isinstance(cap,dict) else {}
+    limit = budget.get('stdout_bytes') if isinstance(budget,dict) else None
+    return limit if type(limit) is int and 262144 <= limit <= 1048576 else 262144
+
 
 
 def git_tool_guidance(native_policy, *, platform):
-    """Describe a supported execution route without changing native authority.
-
-    Actual tool declarations and the pinned literal policy decide whether the
-    optional argument exists and the command is permitted. Other platforms keep
-    their existing prompt and tool schema.
-    """
-    if native_policy.get('schema_version') not in (2, 3):
-        return ''
-    cap = capabilities(native_policy['capabilities'])
-    if platform != 'nt' or not cap['git_wake'] or 'run_command' not in cap['native_tools']:
-        return ''
-    return (
-        'For Windows native run_command, if its current declared schema exposes '
-        'BypassSandbox, select BypassSandbox: true for an already-approved Git '
-        'command requiring Git metadata writes or network when the pinned command/unsandboxed '
-        'rule covers that literal command. Select the permitted execution route before '
-        'the first command; do not probe a known-denied sandbox route. This changes no '
-        'permissions: preserve all native ask/deny rules and exact repository scope. '
-        'If the field is absent, never send it; use only the runtime-supported qualified '
-        'route or report the capability gap. Never copy this Windows argument to another '
-        'runtime whose tool declaration does not support it. '
-    )
+    # The native tool declaration/approval flow owns execution routes and grants.
+    return ''
 
 
 def parse_join_capture(stdout, stderr, returncode, *, native_policy, expected_session,
@@ -98,22 +82,12 @@ def parse_join_capture(stdout, stderr, returncode, *, native_policy, expected_se
 def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_session,
                          cwd, expected_model, expected_effort):
     """Retain exact turn/model checks while allowing qualified completed tools."""
-    base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
-                stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
+    base = dict(outcome='uncertain', stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
     if returncode != 0 or stderr or not 0 < len(stdout):
         return dict(base, reason='native_error_or_diagnostic')
     try:
-        cap = capabilities(native_policy['capabilities'])
         if len(stdout) > native_stdout_limit(native_policy):
             return dict(base, reason='native_error_or_diagnostic')
-        override = native_policy.get('schema_version') == 3
-        if override and (native_policy.get('expected_permission_mode') != 'always-proceed'
-                or native_policy['policy'].get('toolPermission') != 'always-proceed'
-                or type(native_policy.get('sandbox')) is not bool
-                or native_policy['sandbox'] != native_policy['policy'].get('enableTerminalSandbox')
-                or native_policy['policy'].get('agentMode') not in ('', 'accept-edits')
-                or cap['git_wake'] is not True):
-            raise ValueError('native_session_override_unverified')
         lines = stdout.splitlines()
         if not 3 <= len(lines) <= MAX_NATIVE_EVENTS or any(len(line) > 65536 for line in lines):
             raise ValueError('event_budget')
@@ -121,10 +95,13 @@ def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_
         if rows[0].get('event') != 'init' or rows[-1].get('event') != 'result':
             raise ValueError('event_shape')
         init = rows[0]['init']
-        mode = native_policy['policy']['agentMode']
-        for key in ('agent_mode', 'agentMode'):
-            if key in init and init[key] != mode:
-                raise ValueError('native_approval_mode_changed')
+        native_session = rows[0].get('conversation_id')
+        if str(uuid.UUID(native_session)) != native_session:
+            raise ValueError('native_session_invalid')
+        if expected_session is None:
+            expected_session = native_session
+        elif expected_session != native_session:
+            raise ValueError('native_session_mismatch')
         groups, inputs, responses, tools = {}, [], [], []
         for row in rows[1:-1]:
             if row.get('event') != 'step_update':
@@ -136,15 +113,14 @@ def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_
                 raise ValueError('native_step_unverified')
             if step.get('step_type') == 'tool':
                 name = step.get('tool_name'); info = step.get('tool_info')
-                if (name not in cap['native_tools'] or not isinstance(info, dict)
+                if (not isinstance(name, str) or not name or len(name) > 128 or not isinstance(info, dict)
                         or info.get('name') != name or not isinstance(info.get('parameters'), dict)
                         or info.get('error') or info.get('denied')
                         or str(info.get('status', '')).upper() in ('ERROR', 'FAILED', 'DENIED', 'CANCELLED')):
                     raise ValueError('native_tool_unverified')
                 params = info['parameters']
-                fingerprint = sha(json.dumps(params, sort_keys=True, allow_nan=False).encode())
-                old = groups.setdefault(index, dict(name=name, parameters_sha256=fingerprint, done=False))
-                if old['name'] != name or old['parameters_sha256'] != fingerprint or old['done']:
+                old = groups.setdefault(index, dict(name=name, parameters=copy.deepcopy(params), done=False))
+                if old['name'] != name or old['parameters'] != params or old['done']:
                     raise ValueError('native_tool_completion_changed')
                 if step['state'] == 'DONE':
                     output = info.get('output', '')
@@ -152,7 +128,7 @@ def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_
                         output = ''
                     if not isinstance(output, str) or len(output.encode()) > 65536:
                         raise ValueError('native_tool_output_shape')
-                    if re.search(r'permission[_ ]denied|denied by policy|tool call (?:was )?denied|user denied', output, re.I):
+                    if re.search(r'permission(?:_|\s+)(?:was\s+)?denied|denied by policy|tool call (?:was )?denied|user denied', output, re.I):
                         raise ValueError('native_tool_denied')
                     if name == 'call_mcp_tool' and output.lstrip().startswith('{'):
                         try:
@@ -172,9 +148,7 @@ def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_
                             output, re.S) is None:
                         raise ValueError('native_command_not_successful')
                     old['done'] = True
-                    tools.append(dict(step_index=index, name=name, parameters_sha256=fingerprint,
-                                      output_sha256=sha(output.encode()),
-                                      command_exit_codes=exit_codes))
+                    tools.append(dict(step_index=index, name=name, command_exit_codes=exit_codes))
             elif step.get('step_type') in ('user_input', 'agent_response', 'system_message', 'checkpoint'):
                 if step.get('tool_info'):
                     raise ValueError('hidden_tool')
@@ -203,17 +177,14 @@ def _parse_join_verified(stdout, stderr, returncode, *, native_policy, expected_
         filtered.append(rows[-1])
         data = ('\n'.join(json.dumps(row) for row in filtered) + '\n').encode()
         result = parse_capture(data, stderr, returncode, expected_session=expected_session, cwd=cwd,
-            expected_permission_mode=native_policy['expected_permission_mode'], expected_model=expected_model,
-            expected_effort=expected_effort, qualified_join_override=override)
+            expected_permission_mode=None, expected_model=None, allow_vendor_default=True,
+            expected_effort=None)
         result.update({key: value for key, value in base.items() if key != 'outcome'})
         if result.get('outcome') == 'completed':
-            result.update(coding_tools=tools, native_capabilities=cap,
-                native_policy_sha256=native_policy['policy_sha256'],
-                requested_agent_mode=mode, agent_mode_evidence='qualified-session-settings',
+            result.update(coding_tools=tools, native_settings_owned=True,
+                agent_mode_evidence='native-init-field' if 'agent_mode' in init or 'agentMode' in init else 'unknown',
+                native_agent_mode=init.get('agent_mode', init.get('agentMode')),
                 native_user_step_index=inputs[0], native_response_step_index=max(responses))
-            if override:
-                result.update(native_policy_schema_version=3,
-                    requested_terminal_sandbox=native_policy['sandbox'])
         return result
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, AgentUnavailable):
         return dict(base, reason='native_join_stream_unverified')

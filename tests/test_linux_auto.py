@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -44,6 +45,10 @@ def save_native_reply_receipt(store, receipt):
 
 @pytest.fixture
 def scenario(tmp_path, monkeypatch, request):
+    if os.name == "nt":
+        # Preserve the real UUID and double-index lock path within MAX_PATH.
+        tmp_path = tmp_path.parent / ("la-" + uuid.uuid4().hex[:8])
+        tmp_path.mkdir()
     home = tmp_path / "codex"
     repo = tmp_path / "disposable"
     repo.mkdir()

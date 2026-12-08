@@ -32,13 +32,12 @@ def _runtime_identity(value):
 # prefix still walks that target's whole history. These are the actual fixed
 # helper queries, not a guessed catalogue/index-name certificate.
 _SEEKS = {
-    "native_event_work": "thread_id=? AND <expr>=? AND <expr>=?",
+    "native_event_work": "thread_id=? AND <expr>=?",
     "native_request_event": "namespace=? AND <expr>=?",
     "native_ack_event": "<expr>=? AND <expr>=?",
 }
 _INDEXES = (
-    ("native_event_work", "thread_id,json_extract(value,'$.instruction_id'),"
-     "json_extract(value,'$.text_sha256')", "kind='events'"),
+    ("native_event_work", "thread_id,json_extract(value,'$.instruction_id')", "kind='events'"),
     ("native_request_event", "namespace,json_extract(value,'$.event_key_digest')",
      "kind='slack_bot_requests'"),
     ("native_ack_event", "json_extract(value,'$.source_namespace'),"
@@ -53,6 +52,8 @@ def unsupported_retention(journal, db):
 
 def create_reference_indexes(db):
     """Only an explicit cold migration or empty new journal calls this."""
+    # The old index's extra content column is inert: its same leading two
+    # keys serve the exact instruction lookup without rewriting legacy rows.
     for name, columns, condition in _INDEXES:
         db.execute("CREATE INDEX IF NOT EXISTS " + name + " ON records(" + columns +
                    ") WHERE " + condition + " AND json_valid(value)")
@@ -85,7 +86,7 @@ def _row(db, namespace, kind, key, *, required=True):
 
 
 def current_associations(db, inventory, *, budget=WORK_BUDGET):
-    """Seek known original keys using exact current native instruction/hash.
+    """Seek known original keys using the exact current native instruction ID.
 
     The budget bounds this optional action, not native FIFO or session count.
     Exceeding it defers GC without consuming, dropping or redispatching work.
@@ -96,11 +97,11 @@ def current_associations(db, inventory, *, budget=WORK_BUDGET):
     if len(live) > budget:
         raise NativeInflightError("native_retention_work_budget")
     associations = []
-    for identifier, digest in live:
+    for identifier, _ in live:
         found = _indexed_rows(db,"SELECT namespace,key FROM records INDEXED BY native_event_work "
             "WHERE kind='events' AND json_valid(value) AND thread_id=? "
-            "AND json_extract(value,'$.instruction_id')=? AND json_extract(value,'$.text_sha256')=? LIMIT 2",
-            (inventory["thread_id"], identifier, digest),"native_event_work")
+            "AND json_extract(value,'$.instruction_id')=? LIMIT 2",
+            (inventory["thread_id"], identifier),"native_event_work")
         if len(found) > 1:
             raise NativeInflightError("native_retention_event_ambiguous")
         if not found:
@@ -124,13 +125,13 @@ def current_associations(db, inventory, *, budget=WORK_BUDGET):
                 raise NativeInflightError("native_retention_links_ambiguous")
             rows.extend(_row(db, ns, kind, key) for ns, key in linked)
         queued = [item["queue_id"] for item in inventory["queue"]["items"]
-                  if _work(item) == (identifier, digest)]
+                  if _work(item) == (identifier, None)]
         if len(queued) > 1:
             raise NativeInflightError("native_retention_queue_ambiguous")
         original_queue = json.loads(receipt["value"]).get("receipt", {}).get("queue_message_id") if receipt is not None else None
         if queued and original_queue is not None and queued[0] != original_queue:
             raise NativeInflightError("native_retention_queue_identity_mismatch")
-        associations.append(dict(instruction_id=identifier, prompt_sha256=digest,
+        associations.append(dict(instruction_id=identifier,
             queue_id=queued[0] if queued else original_queue,
             refs=[[row[k] for k in ("namespace", "kind", "key")] for row in rows]))
     return associations

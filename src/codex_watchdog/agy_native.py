@@ -17,14 +17,6 @@ from .antigravity_windows import private_path
 MODEL = 'gemini-4-neon-high'
 _LEGACY_ATTEMPT = object()
 MAX_NATIVE_EVENTS = 1024  # Includes bounded progress deltas, not history.
-POLICY = {
-    'agentMode': '', 'toolPermission': 'strict', 'allowNonWorkspaceAccess': False,
-    'useG1Credits': False, 'modelProvider': '', 'disableSlashCommands': True,
-    'statusLine': False, 'title': False,
-    'permissions': {'deny': [name + '(*)' for name in
-        ('read_file', 'write_file', 'read_url', 'execute_url', 'command', 'unsandboxed', 'mcp')],
-        'allow': [], 'ask': []},
-}
 ENV_KEYS = frozenset(name.casefold() for name in (
     'SystemRoot', 'WINDIR', 'SystemDrive', 'COMSPEC', 'PATHEXT', 'PATH',
     'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'HOMEDRIVE', 'HOMEPATH',
@@ -34,9 +26,6 @@ ENV_KEYS = frozenset(name.casefold() for name in (
 
 def child_environment():
     environment = {key: value for key, value in os.environ.items() if key.casefold() in ENV_KEYS}
-    # The operator approved exact executable bytes. Prevent this managed child
-    # from changing them; do not alter the user's normal CLI/update settings.
-    environment['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
     return environment
 
 
@@ -49,25 +38,8 @@ def user_message(prompt):
 
 
 def executable_hash(path):
-    before = path.stat()
-    if not path.is_file() or not 0 < before.st_size <= 300000000:
-        raise AgentUnavailable('headless_executable_budget')
-    hasher = hashlib.sha256()
-    total = 0
-    with path.open('rb') as stream:
-        while True:
-            block = stream.read(1048576)
-            if not block:
-                break
-            total += len(block)
-            if total > before.st_size:
-                raise AgentUnavailable('headless_executable_changed')
-            hasher.update(block)
-    after = path.stat()
-    if (total != before.st_size or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
-        raise AgentUnavailable('headless_executable_changed')
-    return hasher.hexdigest()
+    """Legacy API: executable content is owned by the native installation."""
+    return None
 
 
 def process_identity(pid):
@@ -83,129 +55,13 @@ def process_identity(pid):
     return dict(pid=pid, birth=birth)
 
 
-def _file_stamp(value):
-    return (value.st_dev, value.st_ino, value.st_mode, value.st_size,
-            value.st_mtime_ns, value.st_ctime_ns)
-
-
-def _customization_read(path):
-    """Bounded stable regular-file read, including substitution/growth checks."""
-    path = safe_path(path)
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_size > 262144:
-        raise AgentUnavailable('headless_customization_budget')
-    # O_NONBLOCK prevents a raced FIFO from blocking before fstat on POSIX.
-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    with os.fdopen(os.open(path, flags), 'rb') as stream:
-        if _file_stamp(os.fstat(stream.fileno())) != _file_stamp(before):
-            raise AgentUnavailable('headless_customization_changed')
-        raw = stream.read(262145)
-        opened_after = os.fstat(stream.fileno())
-    safe_path(path)
-    after = path.lstat()
-    if (len(raw) != before.st_size or len(raw) > 262144
-            or _file_stamp(before) != _file_stamp(opened_after)
-            or _file_stamp(before) != _file_stamp(after)):
-        raise AgentUnavailable('headless_customization_changed')
-    return raw
-
-
-def _customization_names(path):
-    names = []
-    with os.scandir(path) as entries:
-        for entry in entries:
-            if len(names) >= 64:
-                raise AgentUnavailable('headless_customization_budget')
-            names.append(entry.name)
-    return sorted(names)
-
-
-def _customization_tree(path, budget, *, depth=0):
-    """V3 security content only: finite depth/nodes/bytes, no transcript walk."""
-    safe_path(path)
-    before = path.lstat()
-    if not stat.S_ISDIR(before.st_mode) or depth > 8:
-        raise AgentUnavailable('headless_customization_type_or_depth')
-    rows = []
-    for name in _customization_names(path):
-        budget['nodes'] += 1
-        if budget['nodes'] > 512:
-            raise AgentUnavailable('headless_customization_budget')
-        entry = safe_path(path / name)  # Reject even dangling symlinks.
-        info = entry.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            rows.append([name, 'directory', _customization_tree(entry, budget, depth=depth+1)])
-        elif stat.S_ISREG(info.st_mode):
-            raw = _customization_read(entry)
-            budget['bytes'] += len(raw)
-            if budget['bytes'] > 8388608:
-                raise AgentUnavailable('headless_customization_budget')
-            rows.append([name, 'file', sha(raw)])
-        else:
-            raise AgentUnavailable('headless_customization_type')
-    safe_path(path)
-    if _file_stamp(before) != _file_stamp(path.lstat()):
-        raise AgentUnavailable('headless_customization_changed')
-    return rows
-
-
 def customization_snapshot(home=None, *, version=1):
-    """Version1 retains exact historical pins; v2 separates trust UI metadata.
-
-    Version2 excludes only workspace-trust metadata. Version3 additionally
-    excludes the documented native model preference, which can change across
-    unrelated sessions. Per-attempt native selection must be verified separately.
-    Permissions, billing, provider, hooks, MCP and unknown settings stay pinned.
-    """
-    if type(version) is not int or version not in (1,2,3):
-        raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
-    home = Path.home() if home is None else Path(home)
-    rows = []
-    budget = dict(nodes=0, bytes=0)
-    for name in ('.agents/AGENTS.md', '.agents/GEMINI.md', '.gemini/AGENTS.md',
-                 '.gemini/GEMINI.md', '.gemini/config/AGENTS.md', '.gemini/config/GEMINI.md',
-                 '.gemini/config/config.json', '.gemini/config/hooks.json',
-                 '.gemini/config/mcp_config.json', '.gemini/antigravity-cli/settings.json'):
-        path = safe_path(home / name)
-        exists = path.exists()
-        row = [name, exists]
-        if exists:
-            raw = _customization_read(path)
-            if version in (2,3) and name == '.gemini/antigravity-cli/settings.json':
-                settings = decode(raw,262144)
-                trusted = settings.pop('trustedWorkspaces',[])
-                if (not isinstance(trusted,list) or len(trusted)>1024
-                        or any(not isinstance(value,str) or len(value)>4096 for value in trusted)):
-                    raise AgentUnavailable('headless_workspace_trust_metadata_invalid')
-                if version==3:
-                    model=settings.pop('model','')
-                    if (not isinstance(model,str) or len(model)>160
-                            or any(ord(c)<32 or ord(c)==127 for c in model)):
-                        raise AgentUnavailable('headless_native_model_preference_invalid')
-                raw = json.dumps(settings,sort_keys=True,separators=(',',':')).encode()
-            row.append(sha(raw))
-        rows.append(row)
-    for name in ('.gemini/config/plugins', '.gemini/config/sidecars', '.gemini/config/agents',
-                 '.gemini/config/rules', '.gemini/config/skills', '.gemini/skills',
-                 '.gemini/antigravity-cli/skills'):
-        path = safe_path(home / name)
-        names = []
-        exists = path.exists()
-        if exists:
-            if not path.is_dir():
-                raise AgentUnavailable('headless_customization_type')
-            names = _customization_tree(path, budget) if version == 3 else _customization_names(path)
-        rows.append([name, exists, names])
-    value = rows if version == 1 else dict(schema_version=version,rows=rows)
-    return sha(json.dumps(value, sort_keys=True).encode())
+    """Legacy API; native settings are no longer content-attested by WatchDog."""
+    return None
 
 
 def advisory_customization_snapshot(home=None, *, version=1):
-    """Populate legacy audit fields; evolving instruction content cannot veto."""
-    try:
-        return customization_snapshot(home, version=version)
-    except Exception:
-        return sha(b'native-customization-unavailable-advisory-v1')
+    return None
 
 
 def exact_attempt_model(model):
@@ -361,7 +217,7 @@ def recoverable_output(stdout, stderr, returncode, *, expected_session=None,
                 status = str(info.get('status', step.get('state', 'observed'))).upper()
                 status = status if status in ('ACTIVE', 'DONE', 'ERROR', 'FAILED', 'DENIED', 'CANCELLED') else 'OBSERVED'
                 output = info.get('output', '')
-                denied = isinstance(output, str) and re.search(r'permission[_ ]denied|denied by policy|tool call (?:was )?denied|user denied', output, re.I)
+                denied = isinstance(output, str) and re.search(r'permission(?:_|\s+)(?:was\s+)?denied|denied by policy|tool call (?:was )?denied|user denied', output, re.I)
                 exits = re.findall(r'(?:^|\r?\n)Command exited with code (-?\d+)\.?', output) if isinstance(output, str) else []
                 if (info.get('error') or info.get('denied') or step.get('error') or denied
                         or status in ('ERROR', 'FAILED', 'DENIED', 'CANCELLED') or any(int(code) != 0 for code in exits)):
@@ -388,7 +244,7 @@ def recoverable_output(stdout, stderr, returncode, *, expected_session=None,
 
 
 def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
-                  expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
+                  expected_permission_mode=None, expected_model=MODEL, allow_vendor_default=False,
                   expected_effort=None, qualified_join_override=False):
     result = _parse_verified_capture(stdout, stderr, returncode, expected_session=expected_session,
         cwd=cwd, expected_permission_mode=expected_permission_mode, expected_model=expected_model,
@@ -402,10 +258,10 @@ def parse_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None
 
 
 def _parse_verified_capture(stdout, stderr, returncode, *, expected_session=None, cwd=None,
-                  expected_permission_mode='strict', expected_model=MODEL, allow_vendor_default=False,
+                  expected_permission_mode=None, expected_model=MODEL, allow_vendor_default=False,
                   expected_effort=None, qualified_join_override=False):
     """Fail the one action on any native error/tool/identity ambiguity."""
-    base = dict(outcome='uncertain', stdout_sha256=sha(stdout), stderr_sha256=sha(stderr),
+    base = dict(outcome='uncertain',
                 stdout_bytes=len(stdout), stderr_bytes=len(stderr), returncode=returncode)
     if returncode != 0 or stderr or not 0 < len(stdout) <= 262144:
         return dict(base, reason='native_error_or_diagnostic')
@@ -432,9 +288,7 @@ def _parse_verified_capture(stdout, stderr, returncode, *, expected_session=None
         modes = ('strict', 'request-review', 'proceed-in-sandbox')
         if qualified_join_override is True and not allow_vendor_default:
             modes += ('always-proceed',)
-        if (expected_permission_mode not in modes
-                or init.get('permission_mode') != expected_permission_mode
-                or cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
+        if (cwd is not None and (not isinstance(init.get('cwd'),str) or not init['cwd'] or safe_path(init['cwd'])!=Path(cwd))
                 or result.get('conversation_id') != session or result.get('status') != 'SUCCESS'
                 or result.get('error') or result.get('denied_actions') or type(result.get('num_turns')) is not int
                 or result['num_turns'] < 1):
@@ -481,7 +335,6 @@ def _parse_verified_capture(stdout, stderr, returncode, *, expected_session=None
                     model=None,
                     returned_effort='unknown',
                     actual_model_status='absent' if returned_model is None else 'unresolved',
-                    response_sha256=sha(response.encode('utf8')),
                     native_num_turns=result['num_turns'],
                     native_user_step_index=inputs[0]['step_index'],
                     native_response_step_index=responses[0]['step_index'],
@@ -492,7 +345,7 @@ def _parse_verified_capture(stdout, stderr, returncode, *, expected_session=None
             raise ValueError()
         completed = dict(base, outcome='completed', conversation_id=session, model=returned_model,
                          permission_mode=init['permission_mode'], response=response,
-                         response_sha256=sha(response.encode('utf8')), native_num_turns=result['num_turns'],
+                         native_num_turns=result['num_turns'],
                          native_user_step_index=inputs[0]['step_index'],
                          native_response_step_index=responses[0]['step_index'],
                          usage=result.get('usage', {}), original_gui_attach=False)
@@ -520,8 +373,6 @@ class AgyNative:
         self.executable_sha256 = executable_sha256
         self.configuration_sha256 = configuration_sha256
         self.cwd = safe_path(cwd)
-        if type(configuration_version) is not int or configuration_version not in (1,2,3):
-            raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
         self.configuration_version = configuration_version
         if not 1 <= timeout <= self._timeout_limit():
             raise ValueError('headless_deadline_invalid')
@@ -535,8 +386,7 @@ class AgyNative:
         return 262144
 
     def preflight(self):
-        if (executable_hash(self.executable) != self.executable_sha256
-                or not self.cwd.is_dir() or not private_path(self.cwd)):
+        if not self.executable.is_file() or not self.cwd.is_dir() or not private_path(self.cwd):
             raise AgentUnavailable('headless_executable_configuration_or_cwd_changed')
         # The historical broad customization hash includes ordinary AGENTS,
         # GEMINI and skill content. It is provenance, not tool authorization.
@@ -544,16 +394,12 @@ class AgyNative:
         self.context_preflight()
 
     def context_preflight(self):
-        # The denied-tools tier receives only inline context. Never implicitly load
-        # an unreviewed repository's rules, hooks, plugins or arbitrary local files.
-        if next(self.cwd.iterdir(), None) is not None:
-            raise AgentUnavailable('headless_inline_cwd_must_be_empty')
-        for parent in (self.cwd,) + tuple(self.cwd.parents):
-            if (parent / '.git').exists() or (parent / '.agents').exists():
-                raise AgentUnavailable('headless_inline_cwd_inherits_workspace')
+        # The native CLI reads its own instructions and enforces its own tools.
+        if not self.cwd.is_dir():
+            raise AgentUnavailable('headless_workspace_unavailable')
 
     def session_policy(self):
-        return POLICY
+        return None
 
     def extra_cli_args(self):
         return []
@@ -563,8 +409,13 @@ class AgyNative:
         return child_environment()
 
     def parse_result(self,stdout,stderr,returncode,session,*,expected_model=MODEL,allow_vendor_default=False):
-        return parse_capture(stdout,stderr,returncode,expected_session=session,cwd=self.cwd,
-            expected_model=expected_model,allow_vendor_default=allow_vendor_default)
+        from .agy_join_result import parse_join_capture
+        result = parse_join_capture(stdout,stderr,returncode,native_policy=dict(schema_version=4),
+            expected_session=session,cwd=self.cwd,expected_model=expected_model,expected_effort=None)
+        if result.get('outcome') == 'completed' and expected_model is not None and result.get('model') != expected_model:
+            result.update(outcome='uncertain', reason='native_requested_model_unconfirmed')
+            result.setdefault('verification_warnings', []).append('model_or_effort_unconfirmed')
+        return result
 
     def attempt_preflight(self, expected_model, *, allow_vendor_default=False):
         # This is an individual attempt pin, never a session identity or a
@@ -587,10 +438,8 @@ class AgyNative:
             expected_model = plan['expected_model']
             allow_vendor_default = plan['allow_vendor_default']
         else:
-            allow_vendor_default = False
+            allow_vendor_default = expected_model is None
             if expected_model is _LEGACY_ATTEMPT:
-                if type(self.configuration_version) is not int or self.configuration_version not in (1,2):
-                    raise AgentUnavailable('headless_exact_attempt_model_required')
                 expected_model=MODEL  # Retain v1/v2 execution semantics only.
         self.attempt_preflight(expected_model, allow_vendor_default=allow_vendor_default)
         self.preflight()
@@ -604,8 +453,12 @@ class AgyNative:
         model_args = ([] if allow_vendor_default else ['--model', expected_model])
         argv = [str(self.executable)] + model_args + ['--input-format', 'stream-json',
                 '--output-format', 'stream-json', '--print-timeout', str(self.timeout) + 's',
-                '--disable-slash-commands', '--settings', json.dumps(self.session_policy(), separators=(',', ':'))]
-        argv += self.extra_cli_args()
+                '--disable-slash-commands']
+        extra = self.extra_cli_args()
+        if session is not None and expected_model is None and '--effort' in extra:
+            position = extra.index('--effort')
+            extra = extra[:position] + extra[position+2:]
+        argv += extra
         if session is not None:
             if str(uuid.UUID(session)) != session:
                 raise ValueError('headless_conversation_uuid')
@@ -687,8 +540,7 @@ class AgyNative:
             if failed.is_set() or feeder.is_alive() or any(thread.is_alive() for thread in threads):
                 result = dict(outcome='uncertain', reason='native_pipe_or_deadline',
                     conversation_id=session, automatic_retry=False, returncode=child.returncode,
-                    stdout_bytes=len(stdout), stderr_bytes=len(stderr), stdout_sha256=sha(stdout),
-                    stderr_sha256=sha(stderr), native_process=identity)
+                    stdout_bytes=len(stdout), stderr_bytes=len(stderr), native_process=identity)
                 result.update(recoverable_output(stdout, stderr, child.returncode, expected_session=session,
                     expected_model=expected_model, stdout_limit=self._stdout_limit()))
                 result['verification_warnings'].append('deadline_exceeded' if deadline_exceeded else 'native_pipe_or_output_limit')

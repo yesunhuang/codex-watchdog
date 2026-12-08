@@ -13,7 +13,7 @@ from pathlib import Path
 import sqlite3
 
 from .native_inflight import (NativeInflightError, MAX_REFERENCES, _digest, _json,
-    _load, _live_work, _now, _scope, _sha, _uuid, _work, resolve_snapshot_pins,
+    _load, _live_work, _now, _scope, _uuid, _work, resolve_snapshot_pins,
     validate_inventory, validate_queue_inventory)
 from .recent_state import RECENT_KINDS
 from .storage import FileLock
@@ -48,7 +48,7 @@ def _association(value):
 
 
 def _identity(value):
-    return _sha(value["instruction_id"] + "\0" + value["prompt_sha256"])
+    return value["instruction_id"]
 
 
 def snapshot_associations(snapshot, inventory):
@@ -69,7 +69,6 @@ def snapshot_associations(snapshot, inventory):
         if _work(inventory["native"]) != work:
             narrowed["native"] = dict(status="idle", turn_id=None, instruction_id=None,
                                        prompt_sha256=None, input_sha256=None)
-        narrowed["proof_sha256"] = _sha(_json({k: v for k, v in narrowed.items() if k != "proof_sha256"}))
         refs = resolve_snapshot_pins(rows, narrowed) & all_pins
         by_provider = {}
         for ref in refs:
@@ -231,12 +230,12 @@ class CurrentNativePins:
             old = db.execute("SELECT CASE WHEN length(CAST(value AS BLOB))<=65536 THEN value ELSE NULL END FROM " + _ALIAS + ".bindings WHERE provider=? AND identity=?", (provider, identity)).fetchone()
             if old is not None:
                 previous = _association(_load(old[0]))
-                if any(previous.get(k) != value.get(k) for k in ("instruction_id", "prompt_sha256", "queue_id")):
+                if any(previous.get(k) != value.get(k) for k in ("instruction_id", "queue_id")):
                     raise NativeInflightError("native_inflight_association_collision")
                 # Later primary ACK/native metadata may add proven references;
                 # existing identity and unknown nonconflicting fields survive.
                 for key, item in value.items():
-                    if key != "refs" and key in previous and previous[key] != item:
+                    if key not in ("refs","prompt_sha256","input_sha256","payload_sha256") and key in previous and previous[key] != item:
                         raise NativeInflightError("native_inflight_association_collision")
                 value = dict(previous, **value)
                 value["refs"] = [list(ref) for ref in sorted(refs | {_reference(ref) for ref in previous["refs"]})]
@@ -268,8 +267,6 @@ class CurrentNativePins:
             retired = 0
             for identity, raw in rows:
                 value = _association(_load(raw))
-                if _identity(value) != identity:
-                    raise NativeInflightError("native_inflight_association_collision")
                 refs = db.execute("SELECT namespace,kind,key FROM " + _ALIAS + ".pin_refs WHERE provider=? AND identity=? ORDER BY namespace,kind,key LIMIT ?",
                                   (provider, identity, MAX_REFERENCES + 1)).fetchall()
                 if refs != sorted(_reference(ref) for ref in value["refs"]):
@@ -314,11 +311,10 @@ class CurrentNativePins:
                 bindings = []
                 for provider, identity, raw in rows:
                     binding = _association(_load(raw))
-                    if _identity(binding) != identity or any(ref[0].split("/", 1)[0] != provider for ref in binding["refs"]):
+                    if any(ref[0].split("/", 1)[0] != provider for ref in binding["refs"]):
                         raise NativeInflightError("native_inflight_association_collision")
                     bindings.append(dict(provider=provider, **binding))
                 value = dict(meta, bindings=bindings)
-        value["sha256"] = _sha(_json(value))
         return value
 
     def reinstall(self, snapshot, inventory, *, db, fence):
@@ -330,7 +326,7 @@ class CurrentNativePins:
         self._validate(inventory)
         if (not isinstance(snapshot, dict) or any(snapshot.get(k) != v for k, v in self._meta().items())
                 or not isinstance(snapshot.get("bindings"), list) or len(snapshot["bindings"]) > 1048576
-                or snapshot.get("sha256") != _sha(_json({k: v for k, v in snapshot.items() if k != "sha256"}))):
+):
             raise NativeInflightError("native_inflight_recovery_invalid")
         main = Path(next(path for _, name, path in db.execute("PRAGMA database_list") if name == "main"))
         provider = main.parent.name

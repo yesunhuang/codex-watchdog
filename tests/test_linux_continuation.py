@@ -1,6 +1,8 @@
 import json
+import os
 import sqlite3
 import subprocess
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +30,11 @@ def _input_payload(text):
 
 @pytest.fixture
 def scenario(tmp_path, monkeypatch):
+    if os.name == "nt":
+        # Keep the real double-index lock pathname within legacy MAX_PATH while
+        # retaining a unique directory inside this run's isolated basetemp.
+        tmp_path = tmp_path.parent / ("lc-" + uuid.uuid4().hex[:8])
+        tmp_path.mkdir()
     home, repo = tmp_path / "codex", tmp_path / "project"
     repo.mkdir()
     rollout = home / "sessions" / ("rollout-test-" + THREAD + ".jsonl")
@@ -481,7 +488,7 @@ def test_parked_restart_automatically_reconciles_completed_saved_receipt(scenari
     assert receipt["state"] == "started"
     assert result["continuation"]["status"] == "started"
     assert receipt["started_turn_id"] == INTERRUPTED
-    for key in ("instruction_id", "thread_id", "prompt_sha256", "queue_message_id",
+    for key in ("instruction_id", "thread_id", "queue_message_id",
                 "rollout_baseline_offset", "created_at", "future_receipt_setting"):
         assert receipt[key] == s.initial_receipt[key]
     saved = json.loads(s.owner.continuation.path.read_text())

@@ -68,8 +68,8 @@ def _scope_sha256(workspace_id: Any) -> str:
 
 
 def _require_fingerprint(value: Any) -> str:
-    if not isinstance(value, str) or _FINGERPRINT.fullmatch(value) is None:
-        raise ValueError("fingerprint must be exactly 64 lowercase hex characters")
+    if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= 4096:
+        raise ValueError("observer condition must be a bounded stable value")
     return value
 
 
@@ -226,7 +226,11 @@ class ObserverNotificationSources:
                     return copy.deepcopy(current)
                 point = copy.deepcopy(current)
                 point["checked_at"] = now
-                if not same:
+                legacy_condition = _FINGERPRINT.fullmatch(current["fingerprint"]) is not None and _FINGERPRINT.fullmatch(fingerprint) is None
+                if legacy_condition:
+                    point["fingerprint"] = fingerprint
+                    point["born"] = None
+                elif not same:
                     if current["generation"] >= MAX_GENERATION:
                         raise ValueError("observer source generation is exhausted")
                     point["fingerprint"] = fingerprint

@@ -588,7 +588,7 @@ def test_concurrent_provider_deliveries_have_one_dispatch_and_one_primary_receip
         futures = [executor.submit(deliver, rig) for rig in (first, second)]
         results = [future.result(timeout=10) for future in futures]
     assert any(value["status"] == ("bot_uncertain" if uncertain else "bot_queued")
-               for value in results)
+               for value in results), results
     assert len(first.calls) + len(second.calls) == 1
     receipts = first.acks + second.acks
     assert len(receipts) == 1

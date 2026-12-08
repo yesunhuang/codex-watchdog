@@ -13,7 +13,7 @@ import time
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, vendor_session
-from .agy_native import executable_hash
+from .agy_native import executable_hash  # legacy import; not used for custody
 from .agy_presence import busy, presence_path
 from .antigravity_hook import safe_path
 from .antigravity_windows import private_path, trusted_tool_path, windows_os_tool_path, stdin_server_pid
@@ -32,8 +32,7 @@ def _metadata(path, *, directory=False, tool=False):
     if (not valid or not (trusted_tool_path(path) if tool else private_path(path))
             or not directory and value.st_nlink != 1):
         _refuse('path_untrusted')
-    return (value.st_dev,value.st_ino,value.st_mode,value.st_size,
-            value.st_mtime_ns,value.st_ctime_ns)
+    return (value.st_dev,value.st_ino,value.st_mode,value.st_size)
 
 
 def _process(reader, pid):
@@ -49,7 +48,7 @@ def _cursor(value):
     return {key:value[key] for key in ('conversation_id','step_count','last_user_step_index')}
 
 
-def current_owner(session, workspace, executable, *, expected_sha256,
+def current_owner(session, workspace, executable, *, expected_sha256=None,
                   expected_process=None, database=None, reader=None):
     """A model-free live-writer proof; missing/ambiguous evidence refuses locally.
 
@@ -60,16 +59,14 @@ def current_owner(session, workspace, executable, *, expected_sha256,
         if sys.platform != 'win32' and reader is None:
             _refuse('platform_unavailable')
         exact_uuid(session)
-        from .agy_model_context import digest
-        digest(expected_sha256)
         reader = reader or Win32ProcessReader()
         workspace, executable = safe_path(workspace), safe_path(executable)
         root = directory_identity(workspace)
-        image = _metadata(executable, tool=True)
+        image = _metadata(executable, tool=True)[:3]
         resource = safe_path(presence_path(session))
         _metadata(resource.parent,directory=True)
         before = _metadata(resource)
-        if before[3] != 0 or executable_hash(executable) != expected_sha256:
+        if before[3] != 0:
             _refuse('resource_or_executable_changed')
         started = time.monotonic()
         vendor = vendor_session(session,workspace,database=database,allow_empty=True)
@@ -85,14 +82,14 @@ def current_owner(session, workspace, executable, *, expected_sha256,
                 or expected_process is not None and process!=expected_process):
             _refuse('native_generation_mismatch')
         if (windows_resource_identity(resource)!=holder or not busy(session)
-                or _metadata(resource)!=before or _metadata(executable,tool=True)!=image
+                or _metadata(resource)!=before or _metadata(executable,tool=True)[:3]!=image
                 or directory_identity(workspace)!=root
                 or vendor_session(session,workspace,database=database,allow_empty=True)!=vendor
                 or _process(reader,process['pid'])!=process
                 or time.monotonic()-started>5):
             _refuse('native_sample_changed')
         return dict(platform='win32',conversation_id=session,workspace=root,
-            process=process,native_cursor=_cursor(vendor),executable_sha256=expected_sha256,
+            process=process,native_cursor=_cursor(vendor),
             presence=dict(path=str(resource),device=before[0],inode=before[1]),
             root_evidence='indexed-vendor-workspace',sole_held_native_owner=True,
             execution_authorized=False,original_gui_attach=False)
@@ -125,8 +122,7 @@ def _command_stamp(path):
     value=path.lstat()
     if not stat.S_ISREG(value.st_mode) or not windows_os_tool_path(path):
         _refuse('system_command_interpreter_untrusted')
-    return (value.st_dev,value.st_ino,value.st_mode,value.st_size,
-            value.st_mtime_ns,value.st_ctime_ns)
+    return (value.st_dev,value.st_ino,value.st_mode)
 
 
 def _parents(reader):
@@ -137,7 +133,7 @@ def _parents(reader):
     return {entry.pid:entry.parent_pid for entry in entries}
 
 
-def authenticate_callback(raw, session, workspace, executable, *, expected_sha256,
+def authenticate_callback(raw, session, workspace, executable, *, expected_sha256=None,
                           database=None, reader=None, callback_pid=None,
                           input_peer=None, command_interpreter=None):
     """Correlate our own input pipe + exact cmd/native ancestors + live custody.
@@ -204,7 +200,7 @@ def authenticate_callback(raw, session, workspace, executable, *, expected_sha25
         return dict(metadata,callback_origin_authenticated=True,
             callback_frozen_bootloader_verified=wrapper is not None,
             native_writer=native,native_cursor=before['native_cursor'],
-            workspace=before['workspace'],executable_sha256=expected_sha256,
+            workspace=before['workspace'],
             observed_at=time.time(),
             provenance='authenticated-native-statusline-observation-v1',
             effective_policy_authenticated=False,execution_authorized=False)

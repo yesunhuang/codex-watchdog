@@ -144,7 +144,6 @@ def _settle(db, store, namespace, key, raw, budget):
     if (row[1] != store.thread_id or proof.get("thread_id") != store.thread_id
             or not isinstance(receipt, dict) or receipt.get("thread_id") != store.thread_id
             or receipt.get("instruction_id") != entry.get("instruction_id")
-            or receipt.get("prompt_sha256") != entry.get("text_sha256")
             or not isinstance(proof.get("progress"), dict)):
         return False
     if not isinstance(receipt.get("rollout_path"), str):
@@ -171,8 +170,7 @@ def _settle(db, store, namespace, key, raw, budget):
         return False
     if not _queue_absent(store, receipt):
         return False
-    entry.update(native_completed=True, native_completion_turn_id=progress["turn_id"],
-                 native_completion_receipt_sha256=progress["receipt_sha256"])
+    entry.update(native_completed=True, native_completion_turn_id=progress["turn_id"])
     changed = db.execute("UPDATE records SET value=?,active=0 WHERE namespace=? AND kind='events' "
                          "AND key=? AND thread_id=? AND active=1 AND value=?",
                          (json.dumps(entry, sort_keys=True), namespace, key, store.thread_id, raw.decode("utf-8")))

@@ -7,7 +7,6 @@ executed here so the identical source can be embedded in a bare Python probe.
 """
 
 GIT_QUEUE_SOURCE = r'''
-import hashlib
 import json
 import pathlib
 import re
@@ -22,12 +21,8 @@ _PROGRESS_STEP = 1000
 _PROGRESS_CALLS = 2000
 _BUSY_TIMEOUT_SECONDS = 0.25
 _REQUIRED_COLUMNS = frozenset(("id", "thread_id", "payload_json"))
-_SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
-_WAKE = re.compile(
-    r"\A\[CODEX_WATCHDOG_WAKE id=git:[0-9a-f]{16}:[0-9a-f]{7,64}"
-    r" sha256=([0-9a-f]{64})\]\n(.*)\Z",
-    re.DOTALL,
-)
+_GIT_ID = re.compile(r"\Agit:[0-9a-f]{16}:[0-9a-f]{7,64}\Z")
+_WAKE = re.compile(r"\A\[CODEX_WATCHDOG_WAKE id=(git:[0-9a-f]{16}:[0-9a-f]{7,64})(?: sha256=[^\]\r\n]+)?\]\n", re.DOTALL)
 # Existence check only, so rows are not sorted. Oversized payloads are never
 # fetched; only their UTF-8 byte length is compared inside SQLite.
 _QUERY = (
@@ -58,7 +53,7 @@ def _text(value):
     return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
-def _payload_status(payload, kind, prompt_sha256):
+def _payload_status(payload, kind, instruction_id):
     """Return "match", None for unrelated input, or an unknown-evidence reason."""
     if kind != "text":
         return "unsupported-payload"
@@ -77,18 +72,12 @@ def _payload_status(payload, kind, prompt_sha256):
         return None
     text = part.get("text")
     found = _WAKE.match(text) if isinstance(text, str) else None
-    if found is None or found.group(1) != prompt_sha256:
-        return None
-    try:
-        body = found.group(2).encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    if hashlib.sha256(body).hexdigest() != prompt_sha256:
+    if found is None or found.group(1).rsplit(":", 1)[0] != instruction_id.rsplit(":", 1)[0]:
         return None
     return "match"
 
 
-def _read_snapshot(connection, thread_id, prompt_sha256, limit):
+def _read_snapshot(connection, thread_id, instruction_id, limit):
     connection.execute("PRAGMA query_only = ON")
     connection.execute("BEGIN")
     kinds = connection.execute(
@@ -118,7 +107,7 @@ def _read_snapshot(connection, thread_id, prompt_sha256, limit):
     rows = connection.execute(_QUERY, params).fetchmany(limit + 1)
     unknown = None
     for row_id, payload, kind in rows[:limit]:
-        status = _payload_status(payload, _text(kind), prompt_sha256)
+        status = _payload_status(payload, _text(kind), instruction_id)
         if status == "match":
             try:
                 queued = _text(row_id)
@@ -136,7 +125,7 @@ def _read_snapshot(connection, thread_id, prompt_sha256, limit):
     return None
 
 
-def pending_git_wake(database, thread_id, prompt_sha256, *, limit=128):
+def pending_git_wake(database, thread_id, instruction_id, *, limit=128):
     """Return the queued UUID of a matching current Git wake, or None.
 
     None means a complete bounded snapshot of this exact session's queue holds
@@ -145,8 +134,8 @@ def pending_git_wake(database, thread_id, prompt_sha256, *, limit=128):
     """
     if not _canonical_uuid(thread_id):
         raise GitQueueUnknown("invalid-thread-id")
-    if not isinstance(prompt_sha256, str) or not _SHA256.match(prompt_sha256):
-        raise GitQueueUnknown("invalid-prompt-sha256")
+    if not isinstance(instruction_id, str) or not _GIT_ID.match(instruction_id):
+        raise GitQueueUnknown("invalid-git-instruction-id")
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise GitQueueUnknown("invalid-limit")
     if not 1 <= limit <= _MAX_LIMIT:
@@ -174,7 +163,7 @@ def pending_git_wake(database, thread_id, prompt_sha256, *, limit=128):
     try:
         connection.text_factory = bytes
         connection.set_progress_handler(progress, _PROGRESS_STEP)
-        return _read_snapshot(connection, thread_id, prompt_sha256, limit)
+        return _read_snapshot(connection, thread_id, instruction_id, limit)
     except sqlite3.Error:
         if calls[0] > _PROGRESS_CALLS:
             raise GitQueueUnknown("progress-budget-exceeded") from None

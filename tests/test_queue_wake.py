@@ -320,7 +320,7 @@ def test_wake_id_reuse_for_another_thread_is_a_collision(tmp_path: Path) -> None
         )
 
 
-def test_wake_record_stores_output_digests_not_raw_output(tmp_path: Path) -> None:
+def test_wake_record_stores_lengths_without_raw_output_or_content_digests(tmp_path: Path) -> None:
     runner = FakeRunner()
     dispatcher = QueueWakeDispatcher(tmp_path, runner=runner)
 
@@ -331,7 +331,7 @@ def test_wake_record_stores_output_digests_not_raw_output(tmp_path: Path) -> Non
     record = json.loads(record_text)
     assert "Queued message" not in record_text
     assert record["stdout_chars"] > 0
-    assert record["stdout_sha256"]
+    assert "stdout_sha256" not in record and "stderr_sha256" not in record
 
 
 @pytest.mark.parametrize(
@@ -670,7 +670,7 @@ def test_completed_existing_interrupted_turn_promotes_old_receipt(queued_rollout
     after = json.loads(path.read_text())
     assert after["started_turn_id"] == INTERRUPTED_TURN
     assert after["future_compatible_field"] == {"keep": True}
-    for key in ("created_at", "schema_version", "prompt_sha256", "queue_message_id",
+    for key in ("created_at", "schema_version", "queue_message_id",
                 "rollout_baseline_offset", "consumed_or_started_at"):
         assert after[key] == before[key]
     assert restarted.dispatch(THREAD_ID, instruction, "Resume once", "linux_interruption").deduplicated
@@ -684,15 +684,15 @@ def test_one_added_terminal_lf_promotes_new_turn_without_rewriting_prompt(queued
     before = json.loads(path.read_text())
     append_wake_events(rollout, wake_event("task_started"), wake_user(wrapped + "\n"))
     assert dispatcher.observe_delivery(instruction).status == "started"
-    assert json.loads(path.read_text())["prompt_sha256"] == before["prompt_sha256"]
+    assert json.loads(path.read_text())["instruction_id"] == before["instruction_id"]
     assert len(runner.calls) == 1
 
 
 @pytest.mark.parametrize("suffix", ["\n\n", "\r\n", "\r", " ", "\t", " \n", "\n ", "\n\r"])
-def test_rollout_does_not_normalize_other_prompt_changes(queued_rollout, suffix):
+def test_rollout_correlates_stable_id_across_native_text_whitespace(queued_rollout, suffix):
     dispatcher, runner, rollout, _, wrapped, instruction = queued_rollout()
     append_wake_events(rollout, wake_event("task_started"), wake_user(wrapped + suffix))
-    assert dispatcher.observe_delivery(instruction).status == "consumed_or_started"
+    assert dispatcher.observe_delivery(instruction).status == "started"
     assert len(runner.calls) == 1
 
 
@@ -706,7 +706,7 @@ def test_rollout_preserves_original_prompt_whitespace(queued_rollout, prompt, ex
 
 @pytest.mark.parametrize("gate", [
     "source", "instruction_thread", "instruction_turn", "instruction_shape", "noncanonical_id",
-    "other_thread", "other_turn", "wrong_hash", "wrong_marker", "leading_edit", "missing_user",
+    "other_thread", "other_turn", "foreign_instruction", "wrong_marker", "leading_edit", "missing_user",
     "completion_only", "completion_before_user", "missing_completion", "wrong_completion_turn",
     "wrong_completion_thread", "assistant_echo", "mixed_content", "invalid_turn",
 ])
@@ -731,8 +731,8 @@ def test_existing_turn_requires_exact_unambiguous_postbaseline_proof(queued_roll
     elif gate == "other_turn":
         user["payload"]["turn_id"] = OTHER_TURN
         complete["payload"]["turn_id"] = OTHER_TURN
-    elif gate == "wrong_hash":
-        user = wake_user(wrapped + "changed")
+    elif gate == "foreign_instruction":
+        user = wake_user(wrapped.replace(instruction, instruction+":foreign", 1))
     elif gate == "wrong_marker":
         user = wake_user(wrapped.replace("linux-continue:", "forged-continue:", 1))
     elif gate == "leading_edit":

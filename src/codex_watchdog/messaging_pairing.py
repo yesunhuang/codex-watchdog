@@ -32,7 +32,6 @@ class NoncePairing:
     def diagnostics(self):
         # No message text, credentials or raw pairing code enters durable state.
         return dict(provider=self.provider, conversation_id=self.chat, device_label=self.label,
-                    code_sha256=hashlib.sha256(self.nonce.encode()).hexdigest(),
                     started_at=self.started, poll_count=self.poll_count,
                     observed_message_count=len(self.observed), exact_code_seen=self.exact_code_seen)
 
@@ -78,9 +77,8 @@ class NoncePairing:
         if not isinstance(identity, str):
             return False
         self.exact_code_seen |= text == self.nonce
-        digest = hashlib.sha256(json.dumps(semantic, ensure_ascii=True).encode()).hexdigest()
-        previous = self.observed.setdefault(identity, digest)
-        if previous != digest:
+        previous = self.observed.setdefault(identity, semantic)
+        if previous != semantic:
             if self.candidate and identity == self.candidate[1]:
                 self.ambiguous = True
             return False

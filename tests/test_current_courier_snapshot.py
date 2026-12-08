@@ -64,7 +64,7 @@ def test_explicit_old_version_import_derives_only_actual_q_header(home):
 
 @pytest.mark.parametrize("field,bad", [
     ("thread_id", OTHER), ("queue_message_id", OTHER),
-    ("prompt_sha256", "0" * 64), ("state", "uncertain"),
+    ("state", "uncertain"),
 ])
 def test_wrong_or_uncertain_exact_receipt_cannot_authorize_import(home, field, bad):
     value, path = receipt(home)
@@ -85,13 +85,13 @@ def test_corrupt_point_cannot_starve_later_current_queue_association(home):
     assert node_has_queued_wake(home, SID) is True
 
 
-def test_same_id_changed_native_payload_does_not_authorize_resume(home):
+def test_existing_queue_and_instruction_ids_do_not_depend_on_payload_hash(home):
     value, path = receipt(home)
     cs.control_publish_courier_association(home, value)
     before = path.read_bytes()
     with sqlite3.connect(home / "queue_1.sqlite") as db:
         db.execute("UPDATE queued_items SET payload_json=replace(payload_json,'fixture body','other body') WHERE id=?", (QID,))
-    assert node_has_queued_wake(home, SID) is False
+    assert node_has_queued_wake(home, SID) is True
     assert path.read_bytes() == before
 
 
@@ -175,3 +175,17 @@ def test_missing_or_nonindexed_native_queue_refuses(home):
 
 def test_embedded_source_keeps_python36_grammar():
     ast.parse(CURRENT_COURIER_SOURCE, feature_version=(3, 6))
+
+
+@pytest.mark.parametrize("legacy",[False,True])
+def test_courier_identity_accepts_native_id_only_and_inert_legacy_digest(home,legacy):
+    value,path=receipt(home)
+    value.pop("prompt_sha256")
+    path.write_text(json.dumps(value))
+    marker="[CODEX_WATCHDOG_WAKE id="+value['instruction_id']+(" sha256="+"0"*64 if legacy else "")+"]\nbody"
+    payload=json.dumps({"UserInput":{"content":[{"type":"text","text":marker}]}})
+    with sqlite3.connect(home/'queue_1.sqlite') as db:
+        db.execute('UPDATE queued_items SET payload_json=? WHERE id=?',(payload,QID))
+    assert cs.control_import_current_couriers(home,SID)['imported']==1
+    assert node_has_queued_wake(home,SID) is True
+    assert node_has_queued_wake(home,OTHER) is False

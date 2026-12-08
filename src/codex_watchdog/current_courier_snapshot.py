@@ -57,11 +57,10 @@ def control_courier_identity(record):
             or not control_courier_uuid(record.get("queue_message_id"))
             or not isinstance(record.get("instruction_id"), str)
             or re.fullmatch(r"[A-Za-z0-9._:/+-]{1,512}", record["instruction_id"]) is None
-            or re.fullmatch(r"[0-9a-f]{64}", str(record.get("prompt_sha256", ""))) is None
             or record.get("state") not in ("enqueued", "consumed_or_started", "started")):
         raise ControlError("control_courier_receipt_invalid")
     return {key: record[key] for key in (
-        "thread_id", "queue_message_id", "instruction_id", "prompt_sha256")}
+        "thread_id", "queue_message_id", "instruction_id")}
 
 
 def control_publish_courier_association(home, receipt):
@@ -120,11 +119,11 @@ def control_courier_payload(raw):
         if (not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict)
                 or parts[0].get("type") != "text" or not isinstance(parts[0].get("text"), str)):
             return None
-        match = re.fullmatch(r"\[CODEX_WATCHDOG_WAKE id=([A-Za-z0-9._:/+-]{1,512}) sha256=([0-9a-f]{64})\]\n([\s\S]*)",
+        match = re.fullmatch(r"\[CODEX_WATCHDOG_WAKE id=([A-Za-z0-9._:/+-]{1,512})(?: sha256=([0-9a-f]{64}))?\]\n([\s\S]*)",
                              parts[0]["text"])
-        if match is None or hashlib.sha256(match.group(3).encode()).hexdigest() != match.group(2):
+        if match is None:
             return None
-        return match.group(1), match.group(2)
+        return match.group(1), None
     except (ValueError, TypeError, RecursionError):
         return None
 
@@ -146,7 +145,7 @@ def control_has_current_courier(home, thread):
                 continue
             original = control_courier_receipt(home, entry.get("instruction_id"))
             identity = control_courier_identity(original)
-            if (native == (identity["instruction_id"], identity["prompt_sha256"])
+            if (native[0] == identity["instruction_id"]
                     and all(entry.get(key) == value for key, value in identity.items())):
                 return True
         except ControlError:
@@ -158,7 +157,7 @@ def control_import_current_couriers(home, thread):
     """Explicit v2.2.8 compatibility import, bounded by actual Q, never by H.
 
     Derive original receipt point only from a validated native UserInput header
-    and matching body digest. It does not enqueue/start anything or scan history.
+    and exact queue/instruction IDs. It does not enqueue/start anything or scan history.
     """
     imported = 0
     for queue_id, raw in control_courier_queue(home, thread, with_payload=True):
@@ -168,8 +167,7 @@ def control_import_current_couriers(home, thread):
                 continue
             receipt = control_courier_receipt(home, native[0])
             if (receipt.get("thread_id") != thread or receipt.get("queue_message_id") != queue_id
-                    or receipt.get("instruction_id") != native[0]
-                    or receipt.get("prompt_sha256") != native[1]):
+                    or receipt.get("instruction_id") != native[0]):
                 continue
             result = control_publish_courier_association(home, receipt)
             imported += result["status"] == "published"

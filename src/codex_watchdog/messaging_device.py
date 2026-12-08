@@ -1,9 +1,7 @@
 """A short local label, never an authorization token or provider routing key."""
-import hashlib
 import json
 import re
 import secrets
-import socket
 
 from .storage import FileLock, InstructionStore
 
@@ -21,8 +19,6 @@ def device_label(runtime, *, hostname=None):
         if (not isinstance(value, dict) or value.get("schema_version") != 1 or
                 not isinstance(value.get("seed"), str) or not re.fullmatch(r"[a-f0-9]{32}", value["seed"])):
             raise ValueError("messaging_device_identity_invalid")
-    # The hostname distinguishes nodes sharing a home/runtime. The random seed
-    # distinguishes unrelated installations using the same hostname. No MAC or
-    # raw hostname is stored. Renaming a host never moves its polling cursor.
-    name = socket.gethostname() if hostname is None else hostname
-    return hashlib.sha256((name.casefold() + "\0" + value["seed"]).encode()).hexdigest()[:12]
+    # Presentation only: reuse the existing random local label, without hashing
+    # machine metadata. It has no authority and never moves a polling cursor.
+    return value["seed"][:12]

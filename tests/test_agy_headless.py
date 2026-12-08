@@ -52,7 +52,7 @@ def backend(tmp_path, monkeypatch):
     inline.mkdir()
     native = SimpleNamespace(cwd=inline, executable=tmp_path/'agy', executable_sha256='a'*64,
         configuration_sha256='b'*64, preflight=lambda: None,
-        session_policy=lambda:module.POLICY,extra_cli_args=lambda:[],
+        session_policy=lambda:None,extra_cli_args=lambda:[],
         check_session=lambda session: None,
         run=lambda *args, **kwargs: dict(outcome='completed', conversation_id=session,
             response='AGY_HEADLESS_BOUND', response_sha256='c'*64))
@@ -148,10 +148,10 @@ def test_mislabeled_codex_target_cannot_reach_remote_control_or_burn_ticket(back
 def test_post_claim_failure_is_not_replayed_and_independent_turn_progresses(backend):
     calls = []
     def native(prompt, **kwargs):
-        from codex_watchdog.agy_native import user_message, sha
         claims=list((backend.directory/'native-attempts').glob('*.claim.json'))
-        assert any(json.loads(path.read_text('utf8'))['native_stdin_sha256']==sha(user_message(prompt))
-                   for path in claims)
+        values=[json.loads(path.read_text('utf8')) for path in claims]
+        assert any(value['target']==backend.target.to_dict() and value['input_id'] in ('one','two') for value in values)
+        assert all('native_stdin_sha256' not in value for value in values)
         calls.append(kwargs['session'])
         return dict(outcome='uncertain', reason='fixture_timeout')
     backend.native.run = native
@@ -177,10 +177,18 @@ def test_expired_native_input_is_retired_without_model_call(backend):
 
 
 def test_binding_or_acl_change_fails_current_action(backend):
-    binding = dict(backend.binding, model='auto')
+    binding = dict(backend.binding, conversation_id=str(uuid.uuid4()))
     InstructionStore._atomic_json(backend.binding_path, binding)
     with pytest.raises(AgentUnavailable):
         backend._check_paths()
+
+
+def test_native_preference_and_legacy_hash_changes_do_not_change_session_authority(backend):
+    binding = dict(backend.binding, model='gemini-4-carbon-high', policy_sha256='stale',
+                   configuration_sha256='stale', executable_sha256='stale')
+    InstructionStore._atomic_json(backend.binding_path, binding)
+    backend._check_paths()
+    assert backend.target.thread_id == binding['conversation_id']
 
 
 @pytest.mark.parametrize('raw', [b'{', b'{"old":"'+b'x'*5000+b'"}', b'{"pid":1e100,"birth":"old"}'])

@@ -44,7 +44,7 @@ def notify_terminal_failure(backend, seq, notifier):
         raise AgentUnavailable('headless_failure_terminal_attempt_required')
     result = json.loads(row[4])
     if (result.get('outcome') != 'uncertain' or result.get('target') != backend.target.to_dict()
-            or result.get('input_id') != row[0] or result.get('payload_sha256') != row[1]):
+            or result.get('input_id') != row[0]):
         raise AgentUnavailable('headless_failure_receipt_identity_changed')
     directory = backend.directory / 'notifications'
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -69,7 +69,7 @@ def notify_terminal_failure(backend, seq, notifier):
             if not private_path(path.parent):
                 raise AgentUnavailable('headless_workspace_authority_untrusted')
             with path.open('rb') as stream: raw=stream.read(32769)
-            if len(raw)>32768 or sha(raw)!=control['consent_sha256']:
+            if len(raw)>32768:
                 raise AgentUnavailable('headless_failure_recipient_consent_changed')
             value=json.loads(raw)
             if value.get('owner')!=backend.binding['owner']:
@@ -95,8 +95,7 @@ def notify_terminal_failure(backend, seq, notifier):
         try:
             value=_read_capture(capture)
             stdout=value['stdout'].encode('utf8');stderr=value['stderr'].encode('utf8')
-            if (sha(stdout)!=result.get('stdout_sha256') or sha(stderr)!=result.get('stderr_sha256')
-                    or value.get('native_process')!=result.get('native_process')
+            if (value.get('native_process')!=result.get('native_process')
                     or value.get('returncode')!=result.get('returncode')):
                 raise ValueError('capture_identity_changed')
             from .agy_native import recoverable_output

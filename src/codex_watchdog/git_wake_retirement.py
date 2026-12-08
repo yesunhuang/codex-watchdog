@@ -36,7 +36,7 @@ def _read(path):
             raise ValueError()
     except (ValueError, RecursionError):
         raise cs.ControlError("git_retirement_original_invalid") from None
-    return value, hashlib.sha256(raw).hexdigest()
+    return value, None
 
 
 def _queue_empty(store):
@@ -69,8 +69,7 @@ def _validate_original(store, value, *, observer_required=True):
     state = owner.get("remote_state")
     identity = owner.get("owner")
     relay_owner = observer.get("relay_owner")
-    if (owner_sha != value["original_owner_sha256"] or wake_sha != value["original_wake_sha256"]
-            or type(owner.get("schema_version")) is not int or owner["schema_version"] != 1
+    if (type(owner.get("schema_version")) is not int or owner["schema_version"] != 1
             or owner.get("thread_id") != store.thread_id or owner.get("repo_path") != store.repo_path
             or type(owner.get("epoch")) is not int or owner["epoch"] != value["original_owner_epoch"]
             or owner.get("external_effect") is not None or owner.get("writer_pid") is not None
@@ -83,11 +82,10 @@ def _validate_original(store, value, *, observer_required=True):
             or identity.get("boot_id") != owner["native_boot_id"]
             or not isinstance(state, dict) or state.get("pending_instruction_id") != value["instruction_id"]
             or wake.get("instruction_id") != value["instruction_id"] or wake.get("thread_id") != store.thread_id
-            or wake.get("prompt_sha256") != value["prompt_sha256"] or wake.get("state") != "uncertain"
+            or wake.get("state") != "uncertain"
             or wake.get("queue_message_id") is not None or wake.get("started_turn_id") is not None):
         raise cs.ControlError("git_retirement_original_mismatch")
-    if observer_required and (observer_sha != value["original_observer_sha256"]
-            or type(observer.get("schema_version")) is not int or observer["schema_version"] != 1
+    if observer_required and (type(observer.get("schema_version")) is not int or observer["schema_version"] != 1
             or observer.get("node") != value["original_node"] or observer.get("thread_id") != store.thread_id
             or observer.get("repo_path") != store.repo_path or observer.get("writer_live") is not False
             or observer.get("wake_pending") is not True or not isinstance(relay_owner, dict)
@@ -136,9 +134,9 @@ def _publish(path, value, validate):
     validate()
 
 
-def retire_git_wake(store, *, instruction_id, prompt_sha256, original_node,
-                    original_owner_epoch, original_owner_sha256, original_wake_sha256,
-                    original_observer_sha256, authorization_sha256):
+def retire_git_wake(store, *, instruction_id, original_node, original_owner_epoch,
+                    prompt_sha256=None, original_owner_sha256=None, original_wake_sha256=None,
+                    original_observer_sha256=None, authorization_sha256=None):
     """Owner-authorized native API; this function never infers authorization."""
     from .node_observation import observation_lock
 
@@ -151,14 +149,7 @@ def retire_git_wake(store, *, instruction_id, prompt_sha256, original_node,
         raise cs.ControlError("git_retirement_request_invalid")
     value = dict(schema_version=1, kind="git_wake_retirement", state="retired",
                  instruction_id=instruction_id, thread_id=store.thread_id, repo_path=store.repo_path,
-                 prompt_sha256=prompt_sha256, original_node=original_node,
-                 original_owner_epoch=original_owner_epoch, original_owner_sha256=original_owner_sha256,
-                 original_wake_sha256=original_wake_sha256, original_observer_sha256=original_observer_sha256,
-                 authorization_sha256=authorization_sha256)
-    for key in ("prompt_sha256", "original_owner_sha256", "original_wake_sha256",
-                "original_observer_sha256", "authorization_sha256"):
-        if not isinstance(value[key], str) or re.fullmatch(r"[0-9a-f]{64}", value[key]) is None:
-            raise cs.ControlError("git_retirement_request_invalid")
+                 original_node=original_node, original_owner_epoch=original_owner_epoch)
     previous = cs.control_git_retirement_read(store.codex_home, instruction_id)
     if previous is not None:
         if any(previous.get(key) != item for key, item in value.items()):

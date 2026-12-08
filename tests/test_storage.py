@@ -21,12 +21,12 @@ def test_submit_is_idempotent_and_uses_windows_safe_filename(tmp_path: Path) -> 
     assert len(first.path.stem) == 64
 
 
-def test_same_id_with_different_prompt_is_collision(tmp_path: Path) -> None:
+def test_same_id_with_different_prompt_stays_deduplicated(tmp_path: Path) -> None:
     store = InstructionStore(tmp_path)
     store.submit("manual-1", "manual", "First")
 
-    with pytest.raises(InstructionCollisionError):
-        store.submit("manual-1", "manual", "Different")
+    repeated = store.submit("manual-1", "manual", "Different")
+    assert repeated.status == "queued" and repeated.instruction.prompt == "First"
 
 
 def test_claim_is_at_most_once_and_confirmation_moves_to_consumed(

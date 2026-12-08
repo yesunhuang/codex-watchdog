@@ -1916,7 +1916,12 @@ def test_remote_ssh_git_blocker_notifies_and_wakes(tmp_path: Path) -> None:
 
     adapter = service.remote_ssh_adapter
     adapter.responses.append({**adapter.responses[0], "wake": {"state": "enqueued"}})
-    result = service.run_once().workspaces[0]
+    # A real newly activated observation may admit this initial blocker.
+    # An unknown historical baseline stays inert (test_git_attention_wake).
+    from codex_watchdog.remote_ssh import RemoteSshTarget
+    window=service.registry.remote_window
+    target=RemoteSshTarget(window.remote_authority,window.workspace_path,window.workspace_storage_key)
+    result = service._run_remote_owned(target,'activated',lifecycle={'status':'LIVE','activated':True})
 
     assert result.wake["state"] == "enqueued"
     assert [event.event_type for event in notifier.events] == ["git_attention"]

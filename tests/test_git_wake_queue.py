@@ -14,7 +14,7 @@ from codex_watchdog.git_wake_queue import GitQueueUnknown, pending_git_wake
 THREAD = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 BODY = "Git changed on main.\n"
-SHA = hashlib.sha256(BODY.encode("utf-8")).hexdigest()
+SHA = "git:0123456789abcdef:abcdef0"
 MARKER = "[CODEX_WATCHDOG_WAKE id=git:0123456789abcdef:abcdef0 sha256=%s]\n"
 _ORDER = itertools.count()
 
@@ -124,16 +124,11 @@ def test_non_git_inputs_are_unrelated(db):
     assert pending_git_wake(db, THREAD, SHA) is None
 
 
-def test_wrong_or_tampered_digest_is_unrelated(db):
-    insert(
-        db,
-        (item(1), THREAD, payload(wake("Another tip.\n"))),
-        (item(2), THREAD, payload(wake("Tampered body.\n", digest=SHA))),
-        (item(3), THREAD, payload(wake(digest="0" * 64))),
-    )
-    assert pending_git_wake(db, THREAD, SHA) is None
-    other_sha = hashlib.sha256(b"Another tip.\n").hexdigest()
-    assert pending_git_wake(db, THREAD, other_sha) == item(1)
+def test_legacy_digest_does_not_authorize_or_veto_the_indexed_git_wake(db):
+    insert(db, (item(1),THREAD,payload(wake("Another tip.\n"))),
+        (item(2),THREAD,payload(wake("Changed body.\n",digest="obsolete"))))
+    assert pending_git_wake(db,THREAD,SHA)==item(1)
+    assert pending_git_wake(db,THREAD,"git:ffffffffffffffff:abcdef0") is None
 
 
 @pytest.mark.parametrize(
@@ -217,8 +212,8 @@ def test_payload_byte_budget_is_exact(db):
     exact, exact_sha = sized_wake_payload(budget)
     over, over_sha = sized_wake_payload(budget + 1)
     insert(db, (item(1), THREAD, exact), (item(2), OTHER, over))
-    assert pending_git_wake(db, THREAD, exact_sha) == item(1)
-    assert reason(db, OTHER, over_sha) == "oversized-payload"
+    assert pending_git_wake(db, THREAD, SHA) == item(1)
+    assert reason(db, OTHER, SHA) == "oversized-payload"
 
 
 def test_payload_budget_counts_utf8_bytes(db):
@@ -227,7 +222,7 @@ def test_payload_budget_counts_utf8_bytes(db):
     assert len(text) < gwq._MAX_PAYLOAD_BYTES < len(text.encode("utf-8"))
     insert(db, (item(1), THREAD, text))
     body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    assert reason(db, THREAD, body_sha) == "oversized-payload"
+    assert reason(db, THREAD, SHA) == "oversized-payload"
 
 
 def test_queue_removal_and_reinsert_follow_current_snapshot(db):
@@ -245,7 +240,7 @@ def test_reads_preserve_database_and_directory(db):
     listing = sorted(p.name for p in db.parent.iterdir())
     assert pending_git_wake(db, THREAD, SHA) == item(1)
     assert pending_git_wake(db, OTHER, SHA) is None
-    assert reason(db, THREAD, "0" * 64) == "malformed-payload"
+    assert reason(db, THREAD, "git:ffffffffffffffff:abcdef0") == "malformed-payload"
     assert reason(db, THREAD, SHA, limit=0) == "invalid-limit"
     assert db.read_bytes() == before
     assert sorted(p.name for p in db.parent.iterdir()) == listing
@@ -317,10 +312,10 @@ def test_busy_writer_fails_closed_quickly(db):
         (THREAD.replace("-", ""), SHA, 128, "invalid-thread-id"),
         (item(0xABC).upper(), SHA, 128, "invalid-thread-id"),
         (None, SHA, 128, "invalid-thread-id"),
-        (THREAD, "A" * 64, 128, "invalid-prompt-sha256"),
-        (THREAD, SHA[:-1], 128, "invalid-prompt-sha256"),
-        (THREAD, SHA + "\n", 128, "invalid-prompt-sha256"),
-        (THREAD, None, 128, "invalid-prompt-sha256"),
+        (THREAD, "A" * 64, 128, "invalid-git-instruction-id"),
+        (THREAD, SHA[:-2], 128, "invalid-git-instruction-id"),
+        (THREAD, SHA + "\n", 128, "invalid-git-instruction-id"),
+        (THREAD, None, 128, "invalid-git-instruction-id"),
         (THREAD, SHA, 0, "invalid-limit"),
         (THREAD, SHA, 1025, "invalid-limit"),
         (THREAD, SHA, True, "invalid-limit"),

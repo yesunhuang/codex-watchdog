@@ -15,7 +15,7 @@ import time
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import exact_uuid
-from .agy_model_context import custody_fields, digest, resolve_selection, text, timestamp
+from .agy_model_context import custody_fields, resolve_selection, text, timestamp
 from .agy_native import exact_attempt_model
 from .agy_observation import KIND, load_consent, session_identity
 from .agy_queue import encoded
@@ -31,14 +31,12 @@ MAX_CALLBACK_AGE = 10.0
 def load_model_catalog(
     path,
     *,
-    expected_executable_sha256,
-    expected_cli_version,
+    expected_executable_sha256=None,
+    expected_cli_version=None,
     private_check=None,
 ):
-    """Load an explicit bounded model catalog pinned to executable SHA and CLI version."""
+    """Load a bounded explicit model catalog; legacy executable/version pins are inert."""
     check = private_path if private_check is None else private_check
-    digest(expected_executable_sha256)
-    text(expected_cli_version, 64)
     checked = safe_path(path)
     info = checked.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -46,10 +44,9 @@ def load_model_catalog(
         raise AgentUnavailable('headless_selection_catalog_untrusted')
     value = decode(checked.read_bytes(), MAX_CATALOG_BYTES)
     if (not isinstance(value, dict)
-            or set(value) != {'schema_version', 'executable_sha256', 'cli_version', 'source', 'models'}
-            or type(value['schema_version']) is not int or value['schema_version'] != 1
-            or value['executable_sha256'] != expected_executable_sha256
-            or value['cli_version'] != expected_cli_version
+            or not {'schema_version','source','models'} <= set(value)
+            or not set(value) <= {'schema_version','source','models','executable_sha256','cli_version'}
+            or type(value['schema_version']) is not int or value['schema_version'] not in (1,2)
             or value['source'] not in CATALOG_SOURCES
             or not isinstance(value['models'], list)
             or not 1 <= len(value['models']) <= 128):
@@ -57,10 +54,8 @@ def load_model_catalog(
     return value['models']
 
 
-def write_model_catalog(path, *, executable_sha256, cli_version, models, source='agy-models'):
-    """Write a bounded schema-1 catalog file atomically (no-clobber, private 0600)."""
-    digest(executable_sha256)
-    text(cli_version, 64)
+def write_model_catalog(path, *, executable_sha256=None, cli_version=None, models, source='agy-models'):
+    """Write a bounded schema-2 catalog atomically without content/version pins."""
     if source not in CATALOG_SOURCES or not isinstance(models, list) or not 1 <= len(models) <= 128:
         raise AgentUnavailable('selection_catalog_invalid')
     # Validate catalog entries via resolve_selection shape rules without selecting a model.
@@ -77,9 +72,7 @@ def write_model_catalog(path, *, executable_sha256, cli_version, models, source=
         seen.add(model_id)
         cleaned.append(dict(modelId=model_id, name=name))
     payload = (encoded(dict(
-        schema_version=1,
-        executable_sha256=executable_sha256,
-        cli_version=cli_version,
+        schema_version=2,
         source=source,
         models=cleaned,
     )) + '\n').encode('utf8')
@@ -159,13 +152,6 @@ def ingest_authenticated_callback(
 
     if authenticated.get('workspace') != consent['workspace']:
         raise AgentUnavailable('headless_observer_callback_workspace_mismatch')
-    exec_sha = authenticated.get('executable_sha256')
-    digest(exec_sha)
-    if expected_executable_sha256 is not None:
-        digest(expected_executable_sha256)
-        if exec_sha != expected_executable_sha256:
-            raise AgentUnavailable('headless_observer_callback_executable_mismatch')
-
     observed_at = authenticated.get('observed_at')
     timestamp(observed_at)
     now = float(clock())
@@ -178,20 +164,12 @@ def ingest_authenticated_callback(
     available_models = catalog
     catalog_status = 'catalog_provided' if available_models is not None else 'catalog_absent'
     if available_models is None and catalog_path is not None:
-        if isinstance(cli_version, str) and cli_version:
-            try:
-                available_models = load_model_catalog(
-                    catalog_path,
-                    expected_executable_sha256=exec_sha,
-                    expected_cli_version=cli_version,
-                    private_check=check,
-                )
-                catalog_status = 'catalog_loaded'
-            except (AgentUnavailable, OSError, ValueError):
-                available_models = None
-                catalog_status = 'catalog_unavailable'
-        else:
-            catalog_status = 'catalog_cli_version_missing'
+        try:
+            available_models = load_model_catalog(catalog_path,private_check=check)
+            catalog_status = 'catalog_loaded'
+        except (AgentUnavailable, OSError, ValueError):
+            available_models = None
+            catalog_status = 'catalog_unavailable'
 
     model_id, effort, map_status = resolve_callback_model(authenticated.get('model'), available_models)
     identity = session_identity(consent, cid)
@@ -228,7 +206,7 @@ def ingest_statusline_callback(
     conversation,
     executable,
     *,
-    expected_sha256,
+    expected_sha256=None,
     catalog=None,
     catalog_path=None,
     database=None,
@@ -240,7 +218,6 @@ def ingest_statusline_callback(
     """Authenticate a live native statusline callback and ingest its latest selection."""
     consent = load_consent(runtime)
     cid = exact_uuid(conversation)
-    digest(expected_sha256)
     workspace = Path(consent['workspace']['path'])
     if authenticator is not None:
         authenticated = authenticator(

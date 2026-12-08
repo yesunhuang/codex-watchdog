@@ -4,7 +4,6 @@ This is a new opt-in adapter namespace. It never migrates or rewrites a Codex
 journal. Queued work is not a native attempt; only take() claims an external turn.
 """
 from contextlib import contextmanager
-import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -16,9 +15,6 @@ from .agent_dispatch import AgentUnavailable
 MAX_PENDING = 32
 MAX_PROMPT_BYTES = 32768
 
-
-def digest(value):
-    return hashlib.sha256(value.encode('utf8')).hexdigest()
 
 
 def encoded(value):
@@ -98,13 +94,14 @@ class HeadlessQueue:
         if source == 'git' and (not isinstance(oid, str) or len(oid) not in (40, 64)
                                 or any(c not in '0123456789abcdef' for c in oid)):
             raise ValueError('headless_git_oid_invalid')
-        fingerprint = digest(encoded(dict(target=self.target.to_dict(), input_id=input_id,
-                                         source=source, prompt=prompt, oid=oid)))
+        # Keep the released NOT NULL column readable, but new work is claimed by
+        # its existing stable input identity rather than a payload-content digest.
+        fingerprint = input_id
         now = time.time() if now is None else now
         with self.transaction() as db:
-            old = db.execute('SELECT payload_sha256,state FROM work WHERE input_id=?', (input_id,)).fetchone()
+            old = db.execute('SELECT source,prompt,oid FROM work WHERE input_id=?', (input_id,)).fetchone()
             if old is not None:
-                if old[0] != fingerprint:
+                if old != (source, prompt, oid):
                     raise ValueError('headless_input_collision')
                 return 'duplicate'
             if source == 'git':
@@ -142,8 +139,8 @@ class HeadlessQueue:
     def finish(self, work, receipt):
         state = 'completed' if receipt.get('outcome') == 'completed' else 'uncertain'
         with self.transaction() as db:
-            changed = db.execute("UPDATE work SET state=?,receipt=? WHERE seq=? AND input_id=? AND payload_sha256=? AND state='attempted'",
-                (state, encoded(receipt), work['seq'], work['input_id'], work['payload_sha256'])).rowcount
+            changed = db.execute("UPDATE work SET state=?,receipt=? WHERE seq=? AND input_id=? AND state='attempted'",
+                (state, encoded(receipt), work['seq'], work['input_id'])).rowcount
             if changed != 1:
                 raise ValueError('headless_attempt_already_terminal')
 

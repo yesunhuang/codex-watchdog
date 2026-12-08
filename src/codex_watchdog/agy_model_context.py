@@ -9,7 +9,6 @@ import re
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import exact_uuid
-from .agy_native import sha
 from .agy_queue import encoded
 
 
@@ -78,12 +77,9 @@ def fresh(observed, now, max_age):
 
 
 def fingerprint(value):
-    # A refreshed observation is not a different selection or custody context.
-    raw = encoded({key: item for key, item in value.items()
-        if key not in ('observed_at', 'context_sha256')}).encode()
-    if len(raw) > 16384:
-        refuse()
-    return sha(raw)
+    """Legacy context digest is inert; session identity is checked explicitly."""
+    return None
+
 
 
 def resolve_selection(selection, available_models):
@@ -121,77 +117,50 @@ def resolve_selection(selection, available_models):
 
 
 def candidate(identity, metadata, available_models, *, current_writer,
-              current_cursor, expected_cli_version, executable_sha256,
-              policy_sha256, now, max_age=10):
-    """Validate a freshly correlated selection as candidate attempt data only."""
+              current_cursor, expected_cli_version=None, executable_sha256=None,
+              policy_sha256=None, now, max_age=10):
+    """Correlate model metadata with the exact current native session."""
     try:
         identity_fields(identity)
         if not isinstance(metadata, dict) or metadata.get('identity') != identity:
             refuse()
         custody_fields(current_writer, current_cursor, identity['conversation_id'])
-        # UID/root/executable/held-resource sampling is the OS adapter's job.
-        # A caller cannot reuse its earlier writer/cursor after either changes.
-        if (not isinstance(current_writer, dict) or not current_writer
-                or metadata.get('native_writer') != current_writer
-                or not isinstance(current_cursor, dict) or not current_cursor
+        if (metadata.get('native_writer') != current_writer
                 or metadata.get('native_cursor') != current_cursor
-                or current_cursor.get('conversation_id') != identity['conversation_id']
-                or metadata.get('cli_version') != text(expected_cli_version, 64)
-                or metadata.get('provenance') != 'authenticated-native-statusline-v1'):
+                or metadata.get('provenance') not in (
+                    'authenticated-native-statusline-v1',
+                    'authenticated-native-statusline-observation-v1')):
             refuse()
-        for key,expected in (('executable_sha256',executable_sha256),('policy_sha256',policy_sha256)):
-            digest(expected)
-            if metadata.get(key)!=expected:
-                refuse()
         observed = metadata.get('observed_at')
         fresh(observed, now, max_age)
         selected = resolve_selection(metadata.get('model'), available_models)
         value = dict(schema_version=1, identity=identity, selection=selected,
             native_writer=current_writer, native_cursor=current_cursor,
-            cli_version=expected_cli_version, observed_at=observed,
-            executable_sha256=executable_sha256,policy_sha256=policy_sha256,
+            cli_version=metadata.get('cli_version'), observed_at=observed,
             execution_authorized=False)
         raw = encoded(value).encode()
         if len(raw) > 16384:
             refuse()
-        # Encode/decode creates an independent snapshot. Later mutation of the
-        # input metadata cannot silently change a stored attempt fingerprint.
-        snapshot = json.loads(raw)
-        return dict(snapshot, context_sha256=fingerprint(snapshot))
+        return json.loads(raw)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         refuse()
 
 
-def require_same_candidate(previous, current, *, now, max_age=10):
-    """Revalidate a fresh unchanged context; a heartbeat may move forward.
 
-    This still grants no execution authority and cannot revive a claimed effect.
-    The caller must resample real custody/policy and fence the external attempt.
-    """
+def require_same_candidate(previous, current, *, now, max_age=10):
+    """Recheck current session custody, without freezing settings or software."""
     try:
-        expected={'schema_version','identity','selection','native_writer','native_cursor',
-            'cli_version','observed_at','executable_sha256','policy_sha256',
-            'execution_authorized','context_sha256'}
         for value in (previous, current):
-            if (not isinstance(value, dict) or set(value)!=expected
-                    or type(value['schema_version']) is not int or value['schema_version']!=1
-                    or value['execution_authorized'] is not False):
+            if (not isinstance(value, dict) or value.get('schema_version') != 1
+                    or value.get('execution_authorized') is not False):
                 refuse()
             identity_fields(value['identity'])
-            custody_fields(value['native_writer'],value['native_cursor'],value['identity']['conversation_id'])
-            text(value['cli_version'],64); timestamp(value['observed_at'])
-            digest(value['executable_sha256']); digest(value['policy_sha256']); digest(value['context_sha256'])
-            selection=value['selection']
-            if (not isinstance(selection,dict) or set(selection)!={'model','effort'}
-                    or resolve_selection(dict(id=selection['model'],effort=selection['effort']),
-                        [dict(modelId=selection['model'],name=selection['model'])])!=selection
-                    or fingerprint(value)!=value['context_sha256']):
-                refuse()
-        fresh(current['observed_at'],now,max_age)
-        if (current['observed_at']<previous['observed_at']
-                or {k:v for k,v in previous.items() if k!='observed_at'} !=
-                   {k:v for k,v in current.items() if k!='observed_at'}):
+            custody_fields(value['native_writer'], value['native_cursor'], value['identity']['conversation_id'])
+            timestamp(value['observed_at'])
+        fresh(current['observed_at'], now, max_age)
+        if (current['observed_at'] < previous['observed_at']
+                or any(previous[k] != current[k] for k in ('identity','native_writer','native_cursor'))):
             refuse()
-    except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         refuse()
     return current

@@ -109,11 +109,11 @@ def test_authorization_and_exact_quote_gates(tmp_path, change):
     assert not calls
 
 
-def test_same_message_id_with_changed_content_is_rejected(tmp_path):
+def test_same_message_id_with_changed_content_is_still_duplicate(tmp_path):
     notify(tmp_path)
     instance, calls = relay(tmp_path)
     assert instance.handle_event(incoming()).status == "queued"
-    assert instance.handle_event(incoming(text="altered")).status == "rejected_state_or_collision"
+    assert instance.handle_event(incoming(text="altered")).status == "duplicate"
     assert len(calls) == 1
 
 

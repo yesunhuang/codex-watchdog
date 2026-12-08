@@ -27,13 +27,13 @@ def message(p, identity=1):
                 body=dict(content=json.dumps(dict(text=p.nonce))))
 
 
-def test_device_hash_stable_distinguishes_duplicate_hostnames_and_shared_nodes(tmp_path):
+def test_device_label_reuses_local_random_id_without_machine_hashing(tmp_path):
     label = device_label(tmp_path / "one", hostname="shared-name")
     original = (tmp_path / "one/messaging-device.json").read_bytes()
     assert device_label(tmp_path / "one", hostname="SHARED-NAME") == label
     assert len(label) == 12 and int(label, 16) >= 0
     assert device_label(tmp_path / "two", hostname="shared-name") != label
-    assert device_label(tmp_path / "one", hostname="second-node") != label
+    assert device_label(tmp_path / "one", hostname="second-node") == label
     assert (tmp_path / "one/messaging-device.json").read_bytes() == original
     assert b"shared-name" not in original
 
@@ -129,7 +129,7 @@ def test_pairing_pagination_failure_never_finishes():
     assert p.candidate is None
 
 
-def test_pairing_failure_exposes_only_hash_and_read_metadata(tmp_path):
+def test_pairing_failure_exposes_only_read_metadata_without_code_or_hash(tmp_path):
     history = []
     api = SimpleNamespace(provider="slack", bot_user="U87654321",
         conversations=lambda: [("C12345678", "Selected channel")], check_history=lambda *a: None,
@@ -147,7 +147,7 @@ def test_pairing_failure_exposes_only_hash_and_read_metadata(tmp_path):
     assert diagnostic["conversation_id"] == "C12345678"
     assert diagnostic["exact_code_seen"] and diagnostic["observed_message_count"] == 1
     assert diagnostic["poll_count"] == 1
-    assert len(diagnostic["code_sha256"]) == 64
+    assert "code_sha256" not in diagnostic
     assert history[0]["text"] not in json.dumps(diagnostic)
 
 

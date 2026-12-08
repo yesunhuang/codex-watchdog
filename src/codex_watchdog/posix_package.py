@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import shutil
 import tempfile
+import uuid
 from typing import Optional
 
 from .stop_hook import HookSettings
@@ -33,11 +34,23 @@ def read_json(path: Path) -> dict:
 
 
 def file_hash(path: Path) -> str:
+    """Offline release/build tooling only; never a profile or execution gate."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def same_file_content(first: Path, second: Path) -> bool:
+    """Explicit install copy decision only; never a launch or permission gate."""
+    with first.open("rb") as left, second.open("rb") as right:
+        while True:
+            a, b = left.read(1024 * 1024), right.read(1024 * 1024)
+            if a != b:
+                return False
+            if not a:
+                return True
 
 
 def own_hook_arguments(definition: dict) -> Optional[list]:
@@ -98,31 +111,18 @@ def own_hooks(document: dict) -> list:
 
 def snapshot(path: Path) -> Optional[Path]:
     if path.is_symlink():
-        raise PackageError("posix_symlink_write_refused")
+        raise PackageError('posix_symlink_write_refused')
     if not path.exists():
         return None
-    digest = file_hash(path)
-    backup = path.with_name(path.name + ".backup-" + digest)
-    if backup.exists():
-        if backup.is_symlink() or file_hash(backup) != digest:
-            raise PackageError("posix_backup_collision")
-        return backup
-    fd, temporary = tempfile.mkstemp(prefix=".watchdog-backup-", dir=path.parent)
+    backup = path.with_name(path.name + '.backup-' + uuid.uuid4().hex)
+    fd, temporary = tempfile.mkstemp(prefix='.watchdog-backup-', dir=path.parent)
     temporary_path = Path(temporary)
     try:
-        with os.fdopen(fd, "wb") as output, path.open("rb") as source:
+        with os.fdopen(fd, 'wb') as output, path.open('rb') as source:
             shutil.copyfileobj(source, output)
             output.flush()
             os.fsync(output.fileno())
-        if file_hash(temporary_path) != digest:
-            raise PackageError("posix_backup_source_changed")
-        try:
-            # Publish a complete independent copy atomically, without replacing
-            # another backup. Linking the temporary never links to live user state.
-            os.link(temporary_path, backup)
-        except FileExistsError:
-            if backup.is_symlink() or file_hash(backup) != digest:
-                raise PackageError("posix_backup_collision")
+        os.link(temporary_path, backup)  # Exclusive complete copy; never overwrite an old backup.
     finally:
         temporary_path.unlink(missing_ok=True)
     return backup

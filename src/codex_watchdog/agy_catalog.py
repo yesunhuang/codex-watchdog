@@ -277,8 +277,7 @@ def register(backend, *, path=None,previous_binding_sha256=None):
     workspace = directory_identity(Path(backend.binding['workspace']))
     key = sha(json.dumps(backend.target.to_dict(), sort_keys=True).encode())
     value = dict(runtime=str(backend.runtime), target=backend.target.to_dict(),
-                 owner=backend.binding['owner'], workspace=workspace,
-                 binding_sha256=sha(backend.binding_path.read_bytes()))
+                 owner=backend.binding['owner'], workspace=workspace)
     if path.exists():
         with readonly_database(path) as db:
             if db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone() != ('1',):
@@ -293,8 +292,9 @@ def register(backend, *, path=None,previous_binding_sha256=None):
         encoded = json.dumps(value, sort_keys=True, separators=(',', ':'))
         old = db.execute('SELECT value FROM targets WHERE key=?', (key,)).fetchone()
         if old and old != (encoded,):
-            expected=dict(value,binding_sha256=previous_binding_sha256)
-            if previous_binding_sha256 is None or json.loads(old[0])!=expected:
+            retained=json.loads(old[0])
+            retained.pop('binding_sha256', None)
+            if retained != value:
                 raise AgentUnavailable('headless_registry_binding_changed')
             db.execute('UPDATE targets SET value=? WHERE key=? AND value=?',(encoded,key,old[0]))
         db.execute('INSERT OR IGNORE INTO targets VALUES (?,?)', (key, encoded))
@@ -326,7 +326,6 @@ def list_sessions(*, path=None, after='', limit=20):
                 raise AgentUnavailable('headless_registry_foreign_owner')
             backend = HeadlessBackend(Path(entry['runtime']))
             if (backend.target.to_dict() != entry['target']
-                    or sha(backend.binding_path.read_bytes()) != entry['binding_sha256']
                     or directory_identity(Path(backend.binding['workspace'])) != entry['workspace']):
                 raise AgentUnavailable('headless_registry_binding_changed')
             item.update(status='bound', session=local_status(backend))

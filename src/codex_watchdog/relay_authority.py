@@ -261,7 +261,7 @@ class SessionRelayAuthority:
         # or a disappeared queue row into model completion.
         if not isinstance(receipt, dict) or receipt.get("thread_id") != self.thread_id:
             raise ControlError("relay_authority_native_receipt_mismatch")
-        fields = ("thread_id", "instruction_id", "prompt_sha256", "rollout_path",
+        fields = ("thread_id", "instruction_id", "rollout_path",
                   "rollout_baseline_offset", "queue_message_id")
         receipt = {field: receipt.get(field) for field in fields}
         if any(isinstance(value, str) and len(value) > 4096 for value in receipt.values()):
@@ -280,9 +280,8 @@ class SessionRelayAuthority:
                     or row[1] != self.thread_id
                     or event.get("relay_authority_quarantine") is True
                     or event.get("instruction_id") != receipt["instruction_id"]
-                    or event.get("text_sha256") != receipt["prompt_sha256"]
                     or instruction_id is not None and instruction_id != receipt["instruction_id"]
-                    or prompt_sha256 is not None and prompt_sha256 != receipt["prompt_sha256"]):
+):
                 raise ControlError("relay_authority_native_receipt_mismatch")
             old_row = db.execute("SELECT " + _BOUNDED_VALUE + " FROM records "
                 "WHERE namespace=? AND kind='relay_native_receipts' AND key=?",
@@ -290,7 +289,9 @@ class SessionRelayAuthority:
             old = _small_json(old_row[0]) if old_row else None
             value = dict(thread_id=self.thread_id, receipt=deepcopy(receipt), progress=progress)
             if old is not None:
-                if old.get("progress", {}).get("receipt_sha256") != progress.get("receipt_sha256"):
+                previous = old.get("receipt")
+                if (old.get("thread_id") != self.thread_id or not isinstance(previous, dict)
+                        or any(previous.get(field) != receipt[field] for field in fields)):
                     raise ControlError("relay_authority_native_receipt_collision")
                 return True
             journal.put(db, "relay_native_receipts", key, value)

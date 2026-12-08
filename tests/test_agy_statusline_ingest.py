@@ -115,7 +115,7 @@ def test_synthetic_authenticated_display_label_switches_restart_and_attempt_plan
         assert db.execute('SELECT COUNT(*) FROM selections').fetchone()[0] == 1
 
 
-@pytest.mark.parametrize('catalog_fault', ['absent', 'wrong_sha', 'wrong_version', 'ambiguous', 'unknown_label'])
+@pytest.mark.parametrize('catalog_fault', ['absent', 'ambiguous', 'unknown_label'])
 def test_display_label_without_trusted_unique_catalog_never_becomes_machine_id(setup, tmp_path, catalog_fault):
     runtime, root, database, _ = setup
     cid = add(database, root, count=5)
@@ -227,7 +227,7 @@ def test_direct_machine_id_without_catalog_and_partial_invalidation_block_old_re
 @pytest.mark.parametrize(
     'fault',
     ['stale_archived', 'future_ts', 'unauthenticated', 'wrong_provenance',
-     'exec_authorized_true', 'wrong_workspace', 'wrong_exe_sha', 'foreign_owner', 'disabled_consent'],
+     'exec_authorized_true', 'wrong_workspace', 'foreign_owner', 'disabled_consent'],
 )
 def test_stale_archived_and_foreign_authenticated_callbacks_refuse_without_poisoning_valid_state(
     setup, monkeypatch, fault
@@ -364,7 +364,6 @@ def test_synthetic_linux_callback_bridge_a664_shell_and_cli_entrypoint(
         'agy-observe-statusline',
         '--conversation', fx.session,
         '--executable', str(fx.executable),
-        '--sha256', fx.digest_value,
         '--catalog', str(cat_path),
         '--vendor-db', str(linux_db),
     ])
@@ -464,7 +463,6 @@ def test_synthetic_macos_callback_bridge_direct_parent_and_cli_entrypoint(
         'agy-observe-statusline',
         '--conversation', MAC_CID,
         '--executable', str(mac_rig.executable),
-        '--sha256', exe_sha,
         '--catalog', str(cat_path),
         '--vendor-db', str(mac_db),
     ])
@@ -524,7 +522,6 @@ def test_cli_agy_observe_statusline_entrypoint_and_windows_auth_bridge(setup, wi
         'agy-observe-statusline',
         '--conversation', WIN_CID,
         '--executable', str(win_rig.executable),
-        '--sha256', exe_sha,
         '--catalog', str(cat_path),
         '--vendor-db', str(win_db),
     ])
@@ -542,7 +539,6 @@ def test_cli_agy_observe_statusline_entrypoint_and_windows_auth_bridge(setup, wi
         'agy-observe-statusline',
         '--conversation', WIN_CID,
         '--executable', str(win_rig.executable),
-        '--sha256', exe_sha,
     ]) == 1
     refused = json.loads(capsys.readouterr().out)
     assert refused['status'] == 'refused' and refused['reason'] == 'headless_observer_callback_payload_budget'
@@ -555,8 +551,30 @@ def test_cli_agy_observe_statusline_entrypoint_and_windows_auth_bridge(setup, wi
         'agy-observe-statusline',
         '--conversation', WIN_CID,
         '--executable', str(win_rig.executable),
-        '--sha256', exe_sha,
     ]) == 1
     unsupported_out = json.loads(capsys.readouterr().out)
     assert unsupported_out['status'] == 'refused'
     assert unsupported_out['reason'] == 'headless_observer_callback_origin_platform_unsupported'
+
+
+@pytest.mark.parametrize('metadata',[{}, {'executable_sha256':'obsolete','cli_version':'different'},
+    {'executable_sha256':None,'cli_version':None}])
+def test_legacy_catalog_metadata_does_not_pin_current_authenticated_callback(setup,tmp_path,metadata):
+    runtime,root,database,_=setup;cid=add(database,root,count=5)
+    consent=observation.load_consent(runtime);catalog_path=tmp_path/'catalog.json'
+    legacy=dict(schema_version=1,source='agy-models',models=SYNTHETIC_CATALOG,**metadata)
+    catalog_path.write_text(json.dumps(legacy),encoding='utf-8')
+    packet=_auth_packet(cid,consent['workspace'],model={'id':'Gemini 4 Carbon (High)','effort':'high'})
+    packet.pop('executable_sha256');packet.pop('cli_version')
+    result=ingest.ingest_authenticated_callback(runtime,packet,catalog_path=catalog_path,
+        expected_executable_sha256='stale expected executable',clock=lambda:1000.5,private_check=lambda _:True)
+    assert result['conversation_id']==cid and result['mapping_status']=='catalog_mapped'
+    assert result['selection_resolution']['model']=='gemini-4-carbon-high'
+    assert result['execution_authorized'] is False
+
+
+def test_new_catalog_has_no_executable_or_version_content_pins(tmp_path):
+    path=tmp_path/'catalog.json';ingest.write_model_catalog(path,models=SYNTHETIC_CATALOG)
+    value=json.loads(path.read_text('utf-8'))
+    assert value==dict(schema_version=2,source='agy-models',models=SYNTHETIC_CATALOG)
+    assert ingest.load_model_catalog(path,private_check=lambda _:True)==SYNTHETIC_CATALOG

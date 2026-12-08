@@ -98,7 +98,7 @@ def test_equal_timestamp_retirement_is_deterministic_without_hostname_selection(
     ("session_acl", "delegates", ["U12345678"], []),
     ("session_routes", "destination", "C12345678", "C87654321"),
     ("events", "state", "uncertain", "delivered"),
-    ("slack_bot_requests", "payload_sha256", "a" * 64, "b" * 64),
+    ("slack_bot_requests", "principal", "U12345678", "U87654321"),
     ("unknown_future_kind", "choice", "old", "new"),
 ])
 def test_conflicts_fail_closed_including_revocation_and_uncertain_receipts(kind, field, first, second):
@@ -201,7 +201,7 @@ def test_real_v2_snapshot_is_read_only_and_repeatable(tmp_path):
     assert path.read_bytes() == original
     assert len(rows) == 1 and rows[0]["active"] == 1
     assert read_snapshot(path) == (rows, digest)
-    assert len(digest) == 64
+    assert digest is None
 
 
 def binding_fixture(runtime, monkeypatch, provider, state="pending", *, hello=None):
@@ -344,7 +344,8 @@ def test_binding_epochs_preserved_through_read_only_authority_plan(tmp_path, mon
     plan = plan_authority(home)
     assert plan["summary"]["sessions"] == {SESSION: str(repository)}
     assert plan["summary"]["records"][provider] == len(raw)
-    assert len(plan["summary"]["plan_sha256"]) == 64
+    import uuid
+    assert uuid.UUID(plan['summary']['plan_sha256']).hex==plan['summary']['plan_sha256']
     assert {path: path.read_bytes() for path in home.rglob("*") if path.is_file()} == before
     assert raw_binding_rows(store.journal.database) == raw
     assert {entry["key"]: (entry["created_at"], body(entry)) for entry in plan["merged"][provider]} == {
@@ -440,7 +441,6 @@ def test_binding_pending_expiry_keeps_established_finite_number_guard(tmp_path, 
     ("bind_challenges", "thread_id", OTHER),
     ("bind_operations", "schema_version", True),
     ("bind_operations", "status", "bound"),
-    ("bind_operations", "fingerprint", "invalid"),
     ("bind_operations", "recorded_at", ""),
     ("bind_operations", "op", "run"),
     ("bind_operations", "thread_id", OTHER),
@@ -510,7 +510,7 @@ def test_snapshot_includes_committed_wal_without_changing_original(tmp_path):
         main_bytes = path.read_bytes()
         after, digest_after = read_snapshot(path)
         assert before[0]["active"] == 1 and after[0]["active"] == 0
-        assert digest_after != digest_before
+        assert before != after and digest_after is None and digest_before is None
         assert path.read_bytes() == main_bytes
 
 
@@ -573,8 +573,10 @@ def lark_cursor(parents, *, after_key=None, scope=SCOPE, **extra):
     return dict(schema_version=1, scope=scope, after_key=after_key, parents=parents, **extra)
 
 
-def pending(mid="om_pending0001", stamp=3000, digest="e" * 64, **extra):
-    return dict(message_id=mid, create_time=stamp, sha256=digest, **extra)
+def pending(mid="om_pending0001", stamp=3000, digest=None, **extra):
+    value=dict(message_id=mid,create_time=stamp,**extra)
+    if digest is not None:value["sha256"]=digest
+    return value
 
 
 def test_slack_handoff_retains_later_cursor_and_retires_closed_parent_lane():
@@ -633,7 +635,7 @@ def test_lark_pending_covered_by_confirmed_later_cursor_is_retired_without_repla
 
 
 @pytest.mark.parametrize("changes", [
-    {"mid": "om_different0001"}, {"stamp": 3500}, {"digest": "f" * 64},
+    {"mid": "om_different0001"}, {"stamp": 3500},
 ])
 def test_lark_inconsistent_pending_identity_fails_closed_even_with_higher_cursor(changes):
     first = lark_cursor({ROOT: lark_parent(2000, pending=pending())})
@@ -831,3 +833,48 @@ def test_different_route_destination_is_not_hidden_by_valid_later_receipt():
     with pytest.raises(ValueError, match="record_conflict"):
         merge_records_with_quarantine([("6", [first]), ("3", [second, *route_proof(
             "1791389001.000001", destination="C11111111")])])
+
+
+@pytest.mark.parametrize('metadata',[{}, {'payload_sha256':None}, {'payload_sha256':'obsolete'}])
+def test_route_floor_uses_exact_physical_command_identity_without_payload_digest(metadata):
+    first=route_fixture('1791389000.000001',STAMP)
+    second=route_fixture('1791389001.000001',STAMP)
+    proof=route_proof('1791389001.000001')
+    physical=body(proof[1]);physical.pop('payload_sha256');physical.update(metadata)
+    proof[1]['value']=json.dumps(physical)
+    merged,_=merge_records_with_quarantine([('old',[first]),('current',[second,*proof])])
+    route=body(next(entry for entry in merged if entry['kind']=='session_routes'))
+    assert route['thread_id']==SESSION and route['last_command_ts']=='1791389001.000001'
+    physical['command_key']='foreign-command';proof[1]['value']=json.dumps(physical)
+    with pytest.raises(ValueError,match='record_conflict'):
+        merge_records_with_quarantine([('old',[first]),('current',[second,*proof])])
+
+
+@pytest.mark.parametrize('kind',['events','messages','notifications','slack_bot_requests','route_commands','route_messages'])
+def test_legacy_content_diagnostics_do_not_make_same_id_receipts_conflict(kind):
+    first=row(kind,'original-provider-id',dict(state='uncertain',instruction_id=SESSION,
+        payload_sha256='old',text_sha256='old',text_hash='old',error_sha256='old'))
+    second=row(kind,'original-provider-id',dict(state='uncertain',instruction_id=SESSION,
+        payload_sha256=None,text_sha256='different',text_hash='different',error_sha256=None))
+    result=merge_records([('old',[first]),('current',[second])])
+    assert len(result)==1 and body(result[0])==dict(state='uncertain',instruction_id=SESSION)
+    assert body(first)['payload_sha256']=='old'
+    assert merge_records([('canonical',result),('old',[first])])==result
+
+
+def test_lark_pending_cursor_keeps_actual_message_identity_without_content_digest():
+    first=lark_cursor({ROOT:lark_parent(2000,pending=pending(digest='old'))})
+    second=lark_cursor({ROOT:lark_parent(2500,pending=pending(digest=None))})
+    merged=merge_poll_cursors('lark',[first,second],{ROOT})
+    assert merged['parents'][ROOT]['pending']==pending()
+    assert first['parents'][ROOT]['pending']['sha256']=='old'
+
+
+@pytest.mark.parametrize('provider',['lark','onebot'])
+def test_binding_operation_legacy_content_fingerprint_is_inert(tmp_path,monkeypatch,provider):
+    store,_=binding_fixture(tmp_path/'runtime',monkeypatch,provider)
+    entry=next(entry for entry in raw_binding_rows(store.journal.database) if entry['kind']=='bind_operations')
+    payload=body(entry);payload['fingerprint']=None;entry['value']=json.dumps(payload)
+    result=merge_records([('source',[entry])])
+    assert body(result[0])['op_key']==payload['op_key']
+    assert body(result[0])['thread_id']==payload['thread_id']

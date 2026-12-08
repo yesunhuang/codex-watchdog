@@ -145,7 +145,6 @@ class SessionACL:
                 or not _digest(entry.get("source_key"))
                 or not _valid_user_id(self.provider, entry.get("user_id"))
                 or entry.get("operation") not in ("add", "remove", "access")
-                or not _digest(entry.get("payload_sha256"))
                 or _canonical_uuid(entry.get("thread_id")) != entry.get("thread_id")
                 or entry.get("thread_id") is None
                 or not isinstance(entry.get("target"), dict)
@@ -178,7 +177,6 @@ class SessionACL:
     def _validate_message(self, entry: dict) -> None:
         self._schema(entry, "acl_message_schema_invalid")
         if (not _digest(entry.get("event_key_digest"))
-                or not _digest(entry.get("payload_sha256"))
                 or not _digest(entry.get("command_key"))):
             raise ValueError("acl_message_state_invalid")
 
@@ -261,8 +259,6 @@ class SessionACL:
             raise ValueError("acl_apply_delegate_id_forbidden")
         if delegate_id is not None and not _valid_user_id(self.provider, delegate_id):
             raise ValueError("acl_apply_delegate_id_invalid")
-        if not _digest(payload_sha256):
-            raise ValueError("acl_apply_payload_sha256_invalid")
         if user_id not in admin_ids:
             raise ValueError("acl_apply_not_admin")
 
@@ -303,8 +299,6 @@ class SessionACL:
                                                 msg_dedup_key, "acl_message_null_record")
             if existing_msg is not None:
                 self._validate_message(existing_msg)
-                if existing_msg.get("payload_sha256") != payload_sha256:
-                    raise ValueError("acl_message_id_collision")
                 orig_cmd_key = existing_msg["command_key"]
                 orig_cmd = self._strict_get_own(db, journal, _KIND_ACL_COMMANDS,
                                                 orig_cmd_key, "acl_command_null_record")
@@ -410,7 +404,6 @@ class SessionACL:
                 "user_id": user_id,
                 "operation": operation,
                 "delegate_id": delegate_id,
-                "payload_sha256": payload_sha256,
                 "thread_id": canonical_tid,
                 "target": stored_target.to_dict(),
                 "status": status,
@@ -423,7 +416,6 @@ class SessionACL:
             msg_entry = {
                 "schema_version": _SCHEMA_VERSION,
                 "event_key_digest": event_key_digest,
-                "payload_sha256": payload_sha256,
                 "command_key": cmd_key,
             }
             journal.put(db, _KIND_ACL_MESSAGES, msg_dedup_key, msg_entry)
@@ -449,7 +441,6 @@ class SessionACL:
                 or existing.get("user_id") != user_id
                 or existing.get("operation") != operation
                 or existing.get("delegate_id") != delegate_id
-                or existing.get("payload_sha256") != payload_sha256
                 or stored_target != expected_target):
             raise ValueError("acl_command_collision")
 
@@ -464,7 +455,6 @@ class SessionACL:
                 or orig_cmd.get("user_id") != user_id
                 or orig_cmd.get("operation") != operation
                 or orig_cmd.get("delegate_id") != delegate_id
-                or orig_cmd.get("payload_sha256") != payload_sha256
                 or stored_target != expected_target):
             raise ValueError("acl_message_binding_collision")
 

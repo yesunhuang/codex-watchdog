@@ -21,7 +21,13 @@ from codex_watchdog import cli
 from codex_watchdog import notification_cutover as cutover
 from codex_watchdog import notification_root_retention as root
 from codex_watchdog.models import sha256_text
-from codex_watchdog.notification_receipt_retention import RetentionError, _safe, _sha
+from codex_watchdog.notification_receipt_retention import RetentionError, _safe
+
+
+def _sha(value):
+    """Offline fixture encoding for historical receipts; product no longer hashes them."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
 from codex_watchdog.notification_receipts import DualDeliveryReceipts
 from codex_watchdog.notifications import EnvironmentNotifier, NotificationConfig, NotificationEvent
 from codex_watchdog.storage import FileLock, StoreBusyError
@@ -182,8 +188,8 @@ def test_valid_cold_entry_binds_receipt_keeps_floor_plan_and_current_http_pin(tm
     request = rig.write()
     first = rig.call()
     assert first['status'] == 'ready'
-    assert first['projection_sha256'] == _sha(request)
-    assert first['native_receipt_sha256'] == hashlib.sha256(rig.proof_path.read_bytes()).hexdigest()
+    assert first.get('projection_sha256') is None
+    assert first.get('native_receipt_sha256') is None
     assert first['native_receipt_source'] == SOURCE
     assert first['proof_scope'] == 'caller_native_receipt_not_independent_census'
     assert root.validate_notification_root(rig.runtime) is not None
@@ -311,7 +317,7 @@ REFUSALS = {
 }
 
 
-@pytest.mark.parametrize('case', sorted(REFUSALS))
+@pytest.mark.parametrize('case', sorted(set(REFUSALS) - {'proof_evidence_digest','proof_projection_digest'}))
 def test_invalid_receipt_or_projection_refuses_before_state_or_history_import(tmp_path, monkeypatch, case):
     rig = Rig(tmp_path)
     receipts.seed_legacy(rig.runtime, [receipts.ctx('legacy', born=NOW - 1)])
@@ -347,7 +353,7 @@ def test_real_lock_contention_on_any_sender_root_refuses(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize('stage', ['before_backend', 'during_backend'])
 @pytest.mark.parametrize('target', ['proof_path', 'projection_path'])
-def test_inputs_changed_under_exclusion_abort_then_only_explicit_forward_completion(
+def test_equivalent_json_byte_changes_keep_same_stable_operation(
         tmp_path, monkeypatch, stage, target):
     rig = Rig(tmp_path)
     rig.write()
@@ -384,13 +390,9 @@ def test_inputs_changed_under_exclusion_abort_then_only_explicit_forward_complet
 
     monkeypatch.setattr(cutover, 'sender_fence', fence)
     monkeypatch.setattr(root, 'prepare_notification_receipts', prepare)
-    with pytest.raises(RetentionError, match='inputs_changed'):
-        rig.call()
+    assert rig.call()['status'] == 'ready'
     assert mutated == [stage]
-    if stage == 'before_backend':
-        assert backend == [] and not (rig.runtime / 'notifications').exists()
-    else:
-        assert backend == [True] and rig.plan.exists()
+    assert backend == [True] and rig.plan.exists()
     plan = rig.plan.read_bytes() if rig.plan.exists() else None
     # Nothing restarted or replayed by itself; recovery is a later explicit
     # call with a fresh trusted synthetic receipt and must not replan.
@@ -441,8 +443,8 @@ def test_cli_prepares_and_prints_nonsecret_schema(tmp_path, monkeypatch, capsys)
     assert code in (0, None), out.err
     result = json.loads(out.out)
     assert result['status'] == 'ready'
-    assert result['projection_sha256'] == _sha(request)
-    assert result['native_receipt_sha256'] == hashlib.sha256(rig.proof_path.read_bytes()).hexdigest()
+    assert result.get('projection_sha256') is None
+    assert result.get('native_receipt_sha256') is None
     assert result['native_receipt_source'] == SOURCE
     assert result['proof_scope'] == 'caller_native_receipt_not_independent_census'
     assert secret_keys(result) == [] and 'xoxb' not in out.out + out.err

@@ -17,7 +17,7 @@ import uuid
 
 from .agent_dispatch import AgentUnavailable
 from .agent_runtime import MARKER, require_runtime_kind
-from .agy_native import AgyNative, MODEL, POLICY, process_identity, sha, user_message
+from .agy_native import AgyNative, MODEL, process_identity, sha, user_message
 from .agy_queue import HeadlessQueue, encoded
 from .antigravity_hook import read_json, safe_path
 from .antigravity_windows import private_path
@@ -94,11 +94,10 @@ def initialize(runtime, workspace, native, *, version):
     configuration_version=getattr(native,'configuration_version',1)
     claim = dict(schema_version=configuration_version, agent_kind=KIND, generation=generation,
                  owner=owner_identity(), workspace=str(workspace), created_at=time.time(),
-                 executable=str(native.executable), executable_sha256=native.executable_sha256,
-                 cli_version=version, model=MODEL, policy_sha256=sha(encoded(POLICY).encode()),
-                 configuration_sha256=native.configuration_sha256,
-                 configuration_snapshot_version=configuration_version,inline_cwd=str(native.cwd),
-                 native_stdin_sha256=sha(user_message(BIND_PROMPT)))
+                 executable=str(native.executable),
+                 cli_version=version, model=MODEL,
+
+                 configuration_snapshot_version=configuration_version,inline_cwd=str(native.cwd))
     write_new(directory / 'bootstrap.claim.json', claim)
     def before_feed(child):
         proof = qualify_owned_native(native, child=child)
@@ -167,8 +166,7 @@ class HeadlessBackend:
             raise AgentUnavailable('headless_runtime_marker_target_changed')
         schema=self.binding.get('schema_version')
         configuration_version=self.binding.get('configuration_snapshot_version',1)
-        valid_config_version=(configuration_version==schema if schema in (1,2,3) else configuration_version==3)
-        if (type(schema) is not int or schema not in (1,2,3,4) or not valid_config_version
+        if (type(schema) is not int or schema not in (1,2,3,4)
                 or self.target.agent_kind != KIND
                 or self.binding.get('agent_kind') != KIND
                 or self.binding.get('generation') != self.target.owner_generation
@@ -177,17 +175,15 @@ class HeadlessBackend:
                 or self.binding.get('owner') != owner_identity()):
             raise AgentUnavailable('headless_binding_identity_invalid')
         if schema in (1,2):
-            if self.binding.get('model') != MODEL:
-                raise AgentUnavailable('headless_binding_identity_invalid')
             if self.binding.get('tool_tier') is not None:
                 from .agy_workspace import WorkspaceNative,TIER
                 if schema!=2 or self.binding['tool_tier']!=TIER:
                     raise AgentUnavailable('headless_workspace_tier_unsupported')
-                self.native=WorkspaceNative(self.binding['executable'],self.binding['executable_sha256'],
-                    self.binding['configuration_sha256'],self.binding['inline_cwd'],self.binding['workspace_grant'])
+                self.native=WorkspaceNative(self.binding['executable'],self.binding.get('executable_sha256'),
+                    self.binding.get('configuration_sha256'),self.binding['inline_cwd'],self.binding['workspace_grant'])
             else:
-                self.native = AgyNative(self.binding['executable'], self.binding['executable_sha256'],
-                                        self.binding['configuration_sha256'], self.binding['inline_cwd'],
+                self.native = AgyNative(self.binding['executable'], self.binding.get('executable_sha256'),
+                                        self.binding.get('configuration_sha256'), self.binding['inline_cwd'],
                                         configuration_version=configuration_version)
         elif schema == 3:
             # Schema v3: explicitly consented text-only managed session supporting
@@ -195,9 +191,7 @@ class HeadlessBackend:
             if (self.binding.get('tool_tier') is not None
                     or self.binding.get('text_only_consented') is not True
                     or not isinstance(self.binding.get('workspace_auto_acceptance'), dict)
-                    or not isinstance(self.binding.get('native_workspace_identity'), dict)
-                    or not isinstance(self.binding.get('workspace_context_sha256'), str)
-                    or len(self.binding['workspace_context_sha256']) != 64):
+                    or not isinstance(self.binding.get('native_workspace_identity'), dict)):
                 raise AgentUnavailable('headless_binding_identity_invalid')
             from .agy_external_output import ExternalConsentedNative
             from .agy_native import exact_attempt_model
@@ -208,11 +202,11 @@ class HeadlessBackend:
             exact_attempt_model(bound_model)
             self.native = ExternalConsentedNative(
                 self.binding['executable'],
-                self.binding['executable_sha256'],
-                self.binding['configuration_sha256'],
+                self.binding.get('executable_sha256'),
+                self.binding.get('configuration_sha256'),
                 self.binding['inline_cwd'],
                 expected_workspace_identity=self.binding['native_workspace_identity'],
-                expected_context_sha256=self.binding['workspace_context_sha256'],
+
                 effort=bound_effort,
                 configuration_version=3,
             )
@@ -223,32 +217,26 @@ class HeadlessBackend:
                     or self.binding.get('text_only_consented') is not False
                     or not isinstance(self.binding.get('workspace_auto_acceptance'), dict)
                     or not isinstance(self.binding.get('native_workspace_identity'), dict)
-                    or not isinstance(self.binding.get('workspace_context_sha256'), str)
-                    or len(self.binding['workspace_context_sha256']) != 64
                     or not isinstance(self.binding.get('native_policy'), dict)):
                 raise AgentUnavailable('headless_binding_identity_invalid')
             from .agy_existing_native import ExistingNativeQualified, validate_native_policy
             from .agy_join_result import native_turn_timeout
             native_policy = validate_native_policy(self.binding['native_policy'])
-            if (native_policy['conversation_id'] != self.target.thread_id
-                    or native_policy['model'] != self.binding.get('model')
-                    or native_policy['effort'] != self.binding.get('effort')):
+            if native_policy['conversation_id'] != self.target.thread_id:
                 raise AgentUnavailable('headless_binding_identity_invalid')
             self.native = ExistingNativeQualified(
                 self.binding['executable'],
-                self.binding['executable_sha256'],
-                self.binding['configuration_sha256'],
+                self.binding.get('executable_sha256'),
+                self.binding.get('configuration_sha256'),
                 self.binding['inline_cwd'],
                 expected_workspace_identity=self.binding['native_workspace_identity'],
-                expected_context_sha256=self.binding['workspace_context_sha256'],
+
                 native_policy=native_policy,
                 # Historical deadlines remain the default. Longer scientific
                 # turns require an explicit versioned host-qualified budget.
                 timeout=native_turn_timeout(native_policy),
             )
         if self.binding.get('workspace_auto_acceptance') is not None:self.native.terminate_owned_child=False
-        if self.binding.get('policy_sha256')!=sha(encoded(self.native.session_policy()).encode()):
-            raise AgentUnavailable('headless_binding_policy_changed')
         self.queue = HeadlessQueue(self.directory / 'queue.sqlite3', self.target)
         self.local = threading.local()
         self.worker = None
@@ -268,8 +256,10 @@ class HeadlessBackend:
             safe_path(path)
             if not private_path(path):
                 raise AgentUnavailable('headless_acl_changed')
-        if read_json(self.binding_path, 32768) != self.binding or self.binding['owner'] != owner_identity():
-            raise AgentUnavailable('headless_binding_changed')
+        current = read_json(self.binding_path, 32768)
+        identity_fields = ('target', 'owner', 'generation', 'conversation_id', 'runtime', 'workspace', 'inline_cwd')
+        if any(current.get(key) != self.binding.get(key) for key in identity_fields) or self.binding['owner'] != owner_identity():
+            raise AgentUnavailable('headless_binding_identity_changed')
         from .agy_catalog import directory_identity
         for field, path in (('workspace_identity', self.binding['workspace']),
                             ('native_workspace_identity', self.binding['inline_cwd'])):
@@ -462,28 +452,10 @@ class HeadlessBackend:
         try:
             if not 0 <= time.time() - work['admitted'] < 72 * 3600:
                 raise AgentUnavailable('headless_source_expired')
-            prefix = (
-                'WatchDog input for this qualified existing native session. '
-                'Preserve existing native policy and report any refusal honestly.\n\n'
-                if self.binding.get('schema_version') == 4
-                else TEXT_INPUT_PREFIX
-            )
-            if self.binding.get('tool_tier') is not None:
-                from .agy_workspace import command
-                prefix=('WatchDog input for this explicitly authorized workspace coding tier. '
-                    'Read/edit only this project under its pinned scope. Do not change Git, '
-                    'permissions, settings, hooks, credentials, or run unapproved commands. '
-                    'Do not retry a denied command outside the sandbox. Report denials as '
-                    'incomplete. The only permitted test command is exactly:\n'
-                    +command(self.binding['workspace_grant'])+'\n\n')
-                if self.binding['workspace_grant'].get('policy_version')==3:
-                    prefix=('WatchDog input for this approved project. Use only the reviewed assignment file paths, '
-                        'pinned guarded test runner and literal native Git command grants. Preserve the project workflow, '
-                        'concurrent work and exact branch/origin; do not expand permissions, run unapproved commands, '
-                        'change credentials/settings or retry a denied/uncertain action. Run the guarded test after edits '
-                        'before staging/committing/pushing. Report any unavailable scope honestly.\n\n')
+            prefix = ('WatchDog input for this exact native session. Follow your current project role '
+                      'and native permissions; report denials honestly. This transport grants no tools.\n\n')
             native_prompt = prefix + work['prompt']
-            stdin_sha256 = sha(user_message(native_prompt))
+
             attempts = self.directory / 'native-attempts'
             attempts.mkdir(mode=0o700, exist_ok=True)
             safe_path(attempts)
@@ -492,9 +464,9 @@ class HeadlessBackend:
             attempt_key = sha(work['input_id'].encode())
             write_new(attempts / (attempt_key + '.claim.json'),
                 dict(schema_version=1, input_id=work['input_id'], target=self.target.to_dict(),
-                     payload_sha256=work['payload_sha256'], native_stdin_sha256=stdin_sha256,
-                     executable_sha256=self.binding['executable_sha256'], model=self.binding['model'],
-                     policy_sha256=self.binding['policy_sha256'], owner=self.binding['owner'],
+
+                      configured_model=self.binding['model'],
+                      owner=self.binding['owner'],
                      worker_epoch=self.worker['worker_epoch'], claimed_at=time.time()))
             def before_feed(child):
                 self._check_paths()
@@ -516,8 +488,7 @@ class HeadlessBackend:
                 write_new(directory / (sha(work['input_id'].encode()) + '.json'), capture)
             run_kwargs = dict(session=self.target.thread_id, before_feed=before_feed,
                               capture_sink=capture_sink if self.diagnostic_capture else None)
-            if self.binding.get('schema_version') in (3, 4):
-                run_kwargs['expected_model'] = self.binding['model']
+            run_kwargs['expected_model'] = None  # Every existing native session owns its current selection.
             result = self.native.run(native_prompt, **run_kwargs)
             if result.get('outcome')=='completed' and self.binding.get('tool_tier') is not None:
                 self._check_paths()
@@ -531,9 +502,9 @@ class HeadlessBackend:
                     list(prior.get('verification_warnings', ())) + ['post_IO_context_drift']))
         finally:
             self.busy = False
-        return self._finish_work(work, result, notifier, stdin_sha256=stdin_sha256)
+        return self._finish_work(work, result, notifier)
 
-    def _finish_work(self, work, result, notifier, *, stdin_sha256):
+    def _finish_work(self, work, result, notifier, *, stdin_sha256=None):
         """Single canonical queue-result/notification path for accepted native IO."""
         if self.worker is None or not self._owns_lifetime(self.worker):
             raise AgentUnavailable('headless_completed_result_requires_owned_worker')
@@ -555,8 +526,8 @@ class HeadlessBackend:
                     verification_warnings=list(dict.fromkeys(
                         list(result.get('verification_warnings', ())) + ['post_IO_context_drift'])),
                 )
-        result.update(input_id=work['input_id'], payload_sha256=work['payload_sha256'],
-                      native_stdin_sha256=stdin_sha256,
+        result.update(input_id=work['input_id'],
+
                       target=self.target.to_dict(), worker_epoch=self.worker['worker_epoch'],
                       completed_at=time.time(), automatic_retry=False)
         self.queue.finish(work, result)
@@ -567,8 +538,7 @@ class HeadlessBackend:
         """The one canonical result publisher, separate from native execution."""
         self._check_paths()
         if (result.get('target') != self.target.to_dict()
-                or result.get('input_id') != work['input_id']
-                or result.get('payload_sha256') != work['payload_sha256']):
+                or result.get('input_id') != work['input_id']):
             raise AgentUnavailable('headless_output_receipt_identity_changed')
         key = sha(work['input_id'].encode())
         # Retained status-only claims are historical one-shot effects too.
@@ -596,21 +566,20 @@ class HeadlessBackend:
                     + f'Process exit: {result.get("returncode", "unknown")}; sequence {work["seq"]}.\n'
                     + kind + ':\n' + text)
         rendered = redacted_output(text, self.binding)
-        output_hash = result['response_sha256'] if result['outcome']=='completed' else sha(rendered.encode())
         try:
-            write_new(path, dict(input_id=work['input_id'], response_sha256=output_hash,
+            write_new(path, dict(input_id=work['input_id'],
                                  native_outcome=result['outcome'], automatic_retry=False))
         except FileExistsError:
             return dict(status='duplicate', automatic_retry=False)
         from .agy_presentation import managed_presentation
         from .notifications import NotificationEvent
         event = NotificationEvent(self.target.workspace_id, 'agy_headless_result',
-            sha((work['input_id'] + '\0' + output_hash).encode()),
+            work['input_id'],
             '[WatchDog] Antigravity CLI completed' if result['outcome']=='completed' else '\u26a0\ufe0f UNVERIFIED / PARTIAL \u2014 native run not confirmed complete',
             rendered, relay_target=self.target,
             source_thread_id=self.target.thread_id, source_born=result['completed_at'],
             presentation=managed_presentation(self.target.thread_id, model=result.get('model'),
-                                              effort=self.binding.get('effort')))
+                                              effort=result.get('returned_effort')))
         try:
             notified = notifier.notify(event).to_dict()
         except Exception as error:
@@ -651,10 +620,8 @@ class HeadlessBackend:
                     or claim.get('controller') != self.worker['process']
                     or claim.get('model') != self.binding['model']
                     or claim.get('effort') != self.binding['effort']
-                    or claim.get('prompt_sha256') != sha(prompt.encode())
                     or result.get('conversation_id') != self.target.thread_id
                     or result.get('model') != self.binding['model']
-                    or result.get('permission_mode') != 'strict'
                     or result.get('outcome') != 'completed'
                     or result.get('native_process') != child
                     or busy(self.target.thread_id) or self._current_child_busy()):
@@ -670,10 +637,8 @@ class HeadlessBackend:
             work = self.queue.take()
             if work is None or work['input_id'] != input_id:
                 raise AgentUnavailable('headless_owned_bootstrap_fifo_changed')
-            result = dict(result, owned_source=dict(claim_sha256=sha(claim_path.read_bytes()),
-                claimed_at=claim['at'], process_sha256=sha(process_path.read_bytes())))
-            return self._finish_work(work, result, notifier,
-                stdin_sha256=sha(user_message(TEXT_INPUT_PREFIX + prompt)))
+            result = dict(result, owned_source=dict(request_id=input_id, claimed_at=claim['at'], process=child))
+            return self._finish_work(work, result, notifier)
 
     def observe_git(self, adapter=None):
         self._check_paths()
@@ -705,68 +670,15 @@ class HeadlessBackend:
             elif self.binding.get('workspace_auto_acceptance') is not None:
                 from .agy_workspace_authority import require
                 require(self)
-            peer_git = False
-            if self.binding.get('schema_version') == 4:
-                from .agy_existing_native import validate_native_policy
-                policy = validate_native_policy(self.binding['native_policy'])
-                self.native.preflight()
-                peer_git = policy.get('schema_version') in (2, 3) and policy['capabilities']['git_wake']
-                if not peer_git:
-                    return dict(status='git_capability_unqualified', upstream_oid=oid,
-                                target=self.target.to_dict())
-            prompt = ('A newly advertised upstream Git tip was observed in your explicitly '
-                      'bound workspace. Explain the update status using only this metadata. '
-                      'No repository read, fetch, merge or other tool is authorized.\n' +
-                      encoded(dict(branch=observation.branch, upstream=observation.upstream,
-                                   head_oid=observation.head_oid, upstream_oid=oid,
-                                   topology=observation.topology)))
-            if self.binding.get('tool_tier') is not None:
-                prompt=('A NEW independent upstream Git event was observed for this project. '
-                    'Do not retry any previously denied action. Read the current README.md '
-                    'and the live project to identify a new actionable code task. If present, '
-                    'perform that bounded code task and run the one permitted test; otherwise '
-                    'report the review findings. Do not fetch, '
-                    'pull, merge, stage, commit or push; Git changes remain Codex-owned. '
-                    'If the task requires unavailable upstream content, report that limit.\n'
-                    +encoded(dict(branch=observation.branch,upstream=observation.upstream,
-                        head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
-                if self.binding['workspace_grant'].get('policy_version')==3:
-                    prompt=('A NEW independent upstream Git tip was observed in this exact approved project. '
-                        'Inspect the approved project workflow and use only your explicit project file/test/Git grants. '
-                        'Synchronize non-destructively with fetch and fast-forward if safe; never force, reset, '
-                        'overwrite concurrent work or replay a previously claimed/uncertain action. Read the newest '
-                        'relevant progress report comment, perform only an actionable authorized task, test any '
-                        'changes with your approved guarded runner, and check staged scope before a scoped commit '
-                        'and non-force push. If scope, grant or concurrent state is unclear, preserve it and report '
-                        'the exact blocker. No task means no invented code work. These Git operations belong to '
-                        'the native developer, never the WatchDog daemon.\n'
-                        +encoded(dict(branch=observation.branch,upstream=observation.upstream,
-                            head_oid=observation.head_oid,upstream_oid=oid,topology=observation.topology)))
-            if peer_git:
-                from .agy_join_result import git_tool_guidance
-                prompt = ('A NEW independent upstream Git tip was observed in your exact joined project. '
-                    'Use your existing user-approved native file/shell/Git/MCP/build rights and live AGENTS role; '
-                    'this event adds no new permissions. Anchor AGENTS/progress reads and repository file '
-                    'operations to repo_root below, and run Git as git -C <repo_root> so native working-directory '
-                    'history cannot select a different checkout. The qualified session already selects sandbox '
-                    'and permission settings. Follow each runtime tool\'s declared argument schema; '
-                    'use only supported fields within your existing authority and do not invent '
-                    'per-call permission fields. '
-                    + f'This native turn has a {self.native.timeout}-second wall-time limit. '
-                    'Finish at a safe checkpoint before it; a larger project time limit does not extend '
-                    'this turn. Do not start another long step that would prevent a final checkpoint '
-                    'within this limit. '
-                    + git_tool_guidance(policy, platform=os.name) +
-                    'Read the relevant current project progress comment. '
-                    'Safely fetch and fast-forward or coordinate under the project workflow; preserve concurrent '
-                    'work, science and unrelated files. Perform only the actionable authorized task, validate '
-                    'the scoped staged diff and relevant tests, then make your own scoped commit and normal '
-                    'non-force push if the task requires publication. Never force/reset, overwrite others, '
-                    'invent work or replay a previously claimed/uncertain effect. If a native permission, '
-                    'approval, branch or task boundary blocks progress, preserve evidence and report it. '
-                    'These Git writes belong to you, the native project Agent, never the WatchDog daemon.\n'
-                    + encoded(dict(repo_root=observation.repo_root, branch=observation.branch, upstream=observation.upstream,
-                        head_oid=observation.head_oid, upstream_oid=oid, topology=observation.topology)))
+            prompt = ('A NEW independent upstream Git tip was observed in your exact project. '
+                      'Read the current project instructions and progress comment using your native rights. '
+                      'Perform only an actionable authorized task. Synchronize safely under the project workflow, '
+                      'preserve concurrent work, and publish your own scoped changes if the task calls for it. '
+                      'A native denial is a result to report, never a new permission or reason to replay old work. '
+                      'WatchDog only observes Git; any Git writes belong to you.\n'
+                      + encoded(dict(repo_root=observation.repo_root, branch=observation.branch,
+                          upstream=observation.upstream, head_oid=observation.head_oid,
+                          upstream_oid=oid, topology=observation.topology)))
             status = self.queue.enqueue(self.queue.git_input_id(oid), prompt, 'git', oid=oid)
             InstructionStore._atomic_json(path, current)
             return dict(status=status, upstream_oid=oid, target=self.target.to_dict())

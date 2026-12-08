@@ -31,7 +31,7 @@ def imported(tmp_path):
     with DualDeliveryReceipts(source):
         pass
     migration.apply_notification_migration(selected, [source])
-    copies = selected/"notifications/source-evidence"/hashlib.sha256(str(source).encode()).hexdigest()
+    copies = selected/"notifications/source-evidence/source-0"
     original = {p.relative_to(source):p.read_bytes() for p in source.rglob("*") if p.is_file()}
     for name, raw in SENTINELS.items():
         path = selected/name

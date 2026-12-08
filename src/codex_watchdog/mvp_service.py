@@ -455,9 +455,7 @@ class MvpWatchdogService:
     def _observer_transition(self, condition, point):
         # A genuine new condition is a new effect. Polling, restarts, missing
         # files and unknown baselines never mint a fresh eligible birth.
-        return self._fingerprint(dict(condition=condition,
-            born=point.get("born") if point else None,
-            generation=point.get("generation") if point else None))
+        return "observer:" + str(point.get("generation") if point else None) + ":" + str(point.get("born") if point else None)
 
     def _discovery_attention_notifications(self, snapshot: Any) -> List[Dict[str, Any]]:
         notifications = []
@@ -778,8 +776,12 @@ class MvpWatchdogService:
         git_source_born = self._remote_notification_source_birth(target, state, "git_attention",
             session_id, attention_fingerprint, allow_initial=lifecycle.get("activated") is True)
         if git_blockers:
-            attention_key = sha256_text(session_id + "\0" + attention_fingerprint)
-            attention_id = f"git-attention:{sha256_text(workspace_id)[:16]}:{attention_key}"
+            point = state.get("notification_births", {}).get("points", {}).get("git_attention", {})
+            if git_source_born is not None:
+                attention_key = session_id + ":" + str(point.get("generation", 0))
+                attention_id = f"git-attention:{sha256_text(workspace_id)[:16]}:{attention_key}"
+            else:
+                attention_id = state.get("last_git_attention")  # Inert legacy identity, never a fresh attempt.
             notifications.append(
                 self._safe_notify(
                     NotificationEvent(
@@ -1778,7 +1780,8 @@ class MvpWatchdogService:
         if identity is None and revision is None and recorded is None:
             return True
         floor = self._parse_timestamp(recorded)
-        return (isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{64}", identity) is not None
+        return (isinstance(identity, str) and (re.fullmatch(r"[0-9a-f]{64}", identity) is not None
+                or identity.startswith("invocation:") and 11 < len(identity) <= 4107)
                 and type(revision) is int and revision > 0 and floor is not None
                 and self._aware(now) and floor <= now.astimezone(timezone.utc))
 
@@ -2004,7 +2007,7 @@ class MvpWatchdogService:
         )
         if (
             not isinstance(value, dict)
-            or frozenset(value) != expected_keys
+            or frozenset(value) - {"last_output_sha256"} != expected_keys - {"last_output_sha256"}
             or value.get("schema_version") != 1
             or value.get("invocation_id") != canonical_invocation
             or value.get("session_id") != workspace.session_id
@@ -2019,13 +2022,10 @@ class MvpWatchdogService:
         except (OSError, ValueError):
             return None, None
         output = value["last_assistant_message"]
-        expected_hash = sha256_text(output) if output else None
         if (
             output_workspace != workspace.repo_root
             or len(output) != value["last_output_chars"]
-            or expected_hash != value.get("last_output_sha256")
             or value["last_output_chars"] != stop.get("last_output_chars")
-            or expected_hash != stop.get("last_output_sha256")
         ):
             return None, None
         return output, path
@@ -2080,7 +2080,6 @@ class MvpWatchdogService:
             uuid.uuid5(_ROLLOUT_STOP_NAMESPACE, f"{workspace.session_id}\0{turn_id}",)
         )
         output = completion["last_agent_message"]
-        output_hash = sha256_text(output) if output else None
         spool = self.runtime / "transient" / "stop-output" / f"{invocation_id}.json"
         self.atomic_writer(
             spool,
@@ -2091,7 +2090,6 @@ class MvpWatchdogService:
                 "turn_id": turn_id,
                 "workspace": str(workspace.repo_root),
                 "last_assistant_message": output,
-                "last_output_sha256": output_hash,
                 "last_output_chars": len(output),
             },
         )
@@ -2109,7 +2107,6 @@ class MvpWatchdogService:
             "recorded_at": completion["completed_at"],
             "stop_hook_active": False,
             "last_assistant_message_available": bool(output),
-            "last_output_sha256": output_hash,
             "last_output_chars": len(output),
         }
 
@@ -2277,7 +2274,7 @@ class MvpWatchdogService:
                     NotificationEvent(
                         workspace_id=workspace.workspace_id,
                         event_type="git_attention",
-                        transition_fingerprint=git_fingerprint,
+                        transition_fingerprint=self._observer_transition(None, source_state.get("notification_births", {}).get("points", {}).get("git_attention")) if source_state is not None else str(observation.upstream_oid or observation.head_oid),
                         subject=(f"[Codex Watchdog] {label} needs Git attention"),
                         message=(
                             "No destructive recovery was attempted. Blockers: "
@@ -2464,7 +2461,7 @@ class MvpWatchdogService:
 
     @staticmethod
     def _fingerprint(value: Dict[str, Any]) -> str:
-        return sha256_text(json.dumps(value, sort_keys=True, separators=(",", ":")))
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
     @staticmethod
     def _error_summary(error: Exception) -> Tuple[str, int]:
@@ -2474,4 +2471,4 @@ class MvpWatchdogService:
         except Exception:
             message = ""
         detail = f"{error_type}\0{message}"
-        return sha256_text(detail), len(detail)
+        return None, len(detail)

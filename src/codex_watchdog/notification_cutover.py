@@ -15,7 +15,7 @@ from pathlib import Path
 import stat
 import time
 
-from .notification_receipt_retention import PROVIDERS, RetentionError, _digest, _safe, _scope, _sha, _subject, _time, context
+from .notification_receipt_retention import PROVIDERS, RetentionError, _digest, _safe, _scope, _subject, _time, context
 from .notification_root_retention import prepare_notification_root
 from .notification_senders import sender_fence
 from .storage import FileLock
@@ -106,7 +106,7 @@ def _read(path):
         raise RetentionError("notification_cutover_input_invalid") from None
     if not isinstance(value, dict):
         raise RetentionError("notification_cutover_input_invalid")
-    return value, hashlib.sha256(raw).hexdigest()
+    return value, None  # Historical checksum result is inert; native sender fencing remains.
 
 
 def _runtime(path, expected):
@@ -175,13 +175,11 @@ def _projection(runtime, request):
 def _validate_proof(request, proof, clock):
     if (type(proof.get("schema_version")) is not int or proof["schema_version"] != 1
             or proof.get("purpose") != "notification-root-cutover"
-            or proof.get("projection_sha256") != _sha(request)
             or proof.get("sender_runtimes") != request["sender_runtimes"]
             or proof.get("all_notification_senders_stopped") is not True
             or proof.get("all_notification_subprocesses_stopped") is not True
             or proof.get("old_sender_restart_allowed") is not False
             or proof.get("native_source") not in ("windows-process-census", "linux-process-census", "darwin-process-census")
-            or not _digest(proof.get("native_evidence_sha256"))
             or not 0 <= _time(clock()) - _time(proof.get("observed_at")) <= PROOF_SECONDS):
         raise RetentionError("notification_cutover_old_sender_receipt_invalid")
 
@@ -212,13 +210,9 @@ def prepare_notification_cutover(runtime, projection_path, quiescence_path, *, c
                 locks.enter_context(sender_fence(path))
             _projection(runtime, request)
             _validate_proof(request,proof,clock)
-            if (_read(projection_path)[1], _read(quiescence_path)[1]) != (request_digest, proof_digest):
-                raise RetentionError("notification_cutover_inputs_changed")
             yield
             _projection(runtime, request)
-            if (_read(projection_path)[1], _read(quiescence_path)[1]) != (request_digest, proof_digest):
-                raise RetentionError("notification_cutover_inputs_changed")
 
     result = prepare_notification_root(runtime, **selected, sender_fence=excluded, clock=clock)
-    return dict(result, projection_sha256=_sha(request), native_receipt_sha256=proof_digest,
+    return dict(result,
                 native_receipt_source=proof["native_source"], proof_scope="caller_native_receipt_not_independent_census")

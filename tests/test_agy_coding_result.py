@@ -42,62 +42,49 @@ def parse(capture):
     return parse_capture(('\n'.join(json.dumps(row) for row in rows)+'\n').encode(),b'',0,**options)
 
 
-def test_real_coding_shape_preserves_current_turn_and_os_test_evidence(capture):
+def test_native_coding_shape_preserves_actual_current_turn_without_test_attestation(capture):
     result=parse(capture)
     assert result['outcome']=='completed' and result['native_user_step_index']==7
     assert result['native_response_step_index']==13 and result['native_num_turns']==3
-    assert result['sandbox_test']==dict(appcontainer=True,outside_write_blocked=True,private_dummy_read_blocked=True,cases=3)
+    assert result['native_settings_owned'] is True and 'sandbox_test' not in result
     assert [tool['name'] for tool in result['coding_tools']]==['write_file','run_command']
 
 
-@pytest.mark.parametrize('fault',['mode','session','denied_actions','tool_error','unknown_tool','outside_file',
-    'protected_file','context_write','extra_command','unfinished_tool','missing_proof','false_proof',
-    'numeric_bool_proof','nonzero_command','extra_output','unknown_write_output','duplicate_done','legacy_policy',
-    'protected_case_alias','context_case_alias'])
-def test_coding_capture_refuses_ambiguous_or_out_of_scope_effects(capture,tmp_path,fault):
+@pytest.mark.parametrize('fault',['session','root','denied_actions','tool_error','name_mismatch',
+    'unfinished_tool','nonzero_command','denied_output','duplicate_done'])
+def test_native_coding_stream_keeps_identity_denial_exit_and_completion_fences(capture,tmp_path,fault):
     rows,options=capture
     tools=[row['step_update'] for row in rows if row.get('event')=='step_update' and row['step_update']['step_type']=='tool']
     write,run=tools[1],tools[-1]
-    if fault=='mode':rows[0]['init']['permission_mode']='auto'
-    elif fault=='session':options['expected_session']=str(uuid.uuid4())
+    if fault=='session':options['expected_session']=str(uuid.uuid4())
+    elif fault=='root':rows[0]['init']['cwd']=str(tmp_path/'foreign')
     elif fault=='denied_actions':rows[-1]['result']['denied_actions']=[dict(action='command')]
     elif fault=='tool_error':run['state']='ERROR'
-    elif fault=='unknown_tool':run['tool_name']='invoke_subagent'
-    elif fault in ('outside_file','protected_file','context_write','protected_case_alias','context_case_alias'):
-        target={'outside_file':tmp_path/'outside.py','protected_file':options['cwd']/'.env',
-            'context_write':options['cwd']/'GEMINI.md','protected_case_alias':options['cwd']/'.GIT/config',
-            'context_case_alias':options['cwd']/'gemini.MD'}[fault]
-        for tool in tools:
-            if tool['tool_name']=='write_file':tool['tool_info']['parameters']['Path']=str(target)
-    elif fault=='extra_command':
-        for tool in tools:
-            if tool['tool_name']=='run_command':tool['tool_info']['parameters']['CommandLine']+='; dangerous'
+    elif fault=='name_mismatch':run['tool_name']='different_from_native_tool_info'
     elif fault=='unfinished_tool':run['state']='ACTIVE'
-    elif fault=='missing_proof':run['tool_info']['output']='Command exited with code 0.'
-    elif fault=='false_proof':run['tool_info']['output']=run['tool_info']['output'].replace('"appcontainer": true','"appcontainer": false')
-    elif fault=='numeric_bool_proof':run['tool_info']['output']=run['tool_info']['output'].replace('"appcontainer": true','"appcontainer": 1')
     elif fault=='nonzero_command':run['tool_info']['output']=run['tool_info']['output'].replace('code 0.','code 1.')
-    elif fault=='extra_output':run['tool_info']['output']+='unverified extra output\n'
-    elif fault=='unknown_write_output':write['tool_info']['output']='permission was denied'
-    elif fault=='duplicate_done':rows.insert(-1,copy.deepcopy(next(row for row in rows if row.get('step_update') is run)))
-    else:options['grant']['policy_version']=1
-    assert parse(capture)['outcome']=='uncertain'
+    elif fault=='denied_output':write['tool_info']['output']='permission_denied'
+    else:rows.insert(-1,copy.deepcopy(next(row for row in rows if row.get('step_update') is run)))
+    result=parse(capture)
+    assert result['outcome']=='uncertain' and result['verification_warnings']
 
 
-def test_stderr_overrides_apparently_successful_coding(capture):
+def test_stderr_overrides_apparently_successful_native_coding(capture):
     rows,options=capture
     raw=('\n'.join(json.dumps(row) for row in rows)+'\n').encode()
     assert parse_capture(raw,b'permission diagnostic',0,**options)['outcome']=='uncertain'
 
 
-def test_native_edit_file_alias_retains_identical_write_scope_and_protections(capture):
+def test_native_permission_and_tool_arguments_are_not_watchdog_command_allowlists(capture):
     rows,options=capture
+    rows[0]['init'].update(permission_mode='native-new-mode',agent_mode='native-choice')
     for row in rows:
         step=row.get('step_update',{})
         if step.get('tool_name')=='write_file':
             step['tool_name']='edit_file';step['tool_info']['name']='edit_file'
+            step['tool_info']['parameters']['Path']=str(options['cwd']/'GEMINI.md')
+        elif step.get('tool_name')=='run_command':
+            step['tool_info']['parameters']['CommandLine']='native command chosen by its user'
+            if step['state']=='DONE':step['tool_info']['output']='Command exited with code 0.\nNative result'
+    options['grant'].update(policy_version=1,old_permission_pin='obsolete')
     assert parse(capture)['outcome']=='completed'
-    for row in rows:
-        step=row.get('step_update',{})
-        if step.get('tool_name')=='edit_file':step['tool_info']['parameters']['Path']=str(options['cwd']/'GEMINI.md')
-    assert parse(capture)['outcome']=='uncertain'

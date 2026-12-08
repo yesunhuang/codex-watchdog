@@ -364,7 +364,9 @@ def test_trusted_reconstruction_preserves_active_exceptions_generations_and_fenc
     assert snapshot["providers"]["slack"]["floor"] == [NOW, "~"]
     assert snapshot["providers"]["slack"]["entries"][0]["activation_generation"] == 2
     backup = store.directory/"current-relay-mappings.reconstruction-backup"
-    assert base64.b64decode(json.loads(backup.read_text())["raw_base64"]) == original
+    retained = json.loads(backup.read_text())
+    assert base64.b64decode(retained["raw_base64"]) == original
+    assert "raw_sha256" not in retained
     clone = cs.ControlStore(store.codex_home, SID, store.repo_path, boot_id="restarted")
     merge(clone, [entry(2),entry(2,"lark"),entry(2,"onebot")])
     assert clone.relay_mappings() == [dict(schema_version=1, **current)]
@@ -404,12 +406,14 @@ def test_repeated_trusted_repair_rotates_only_managed_backup_preserving_unknown_
     backup = store.directory/"current-relay-mappings.reconstruction-backup"
     value = json.loads(backup.read_text())
     value["future"] = {"keep":True}
+    value["raw_sha256"] = "legacy-content-pin-is-inert"
     backup.write_text(json.dumps(value))
     path.write_bytes(b"second damaged projection")
     store.reconstruct_current_mappings([],trusted_floors(),NOW+1)
     after = json.loads(backup.read_text())
     assert base64.b64decode(after["raw_base64"]) == b"second damaged projection"
     assert after["future"] == {"keep":True}
+    assert after["raw_sha256"] == "legacy-content-pin-is-inert"
     assert len(list(store.directory.glob("*.reconstruction-backup"))) == 1
     assert not list(store.directory.glob(".mapping-backup-*"))
 

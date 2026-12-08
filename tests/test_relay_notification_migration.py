@@ -87,11 +87,13 @@ def test_three_node_histories_preserve_conflicts_unknown_evidence_and_every_atte
         assert not receipts.claim(fp(1), "slack")
         assert not receipts.claim(fp(1), "lark")
     evidence = shared / "notifications/source-evidence"
-    for runtime, snapshot in zip((first, second, third), before):
-        retained = evidence / hashlib.sha256(str(runtime).encode()).hexdigest()
+    ordered = sorted(zip((first,second,third),before), key=lambda pair:str(pair[0]))
+    for index, (runtime, snapshot) in enumerate(ordered):
+        retained = evidence / ("source-"+str(index))
         for name in ("last-events.json", "dual-deliveries.json"):
             assert (retained / name).read_bytes() == snapshot["notifications/" + name]
-    third_copy = evidence / hashlib.sha256(str(third).encode()).hexdigest() / "dual-deliveries.sqlite3"
+    third_index = [str(pair[0]) for pair in ordered].index(str(third))
+    third_copy = evidence / ("source-"+str(third_index)) / "dual-deliveries.sqlite3"
     with sqlite3.connect(third_copy) as db:
         assert db.execute("SELECT evidence FROM future_evidence").fetchone() == (b"retained-opaque-evidence",)
 
@@ -132,7 +134,8 @@ def test_legacy_json_and_rollback_database_are_both_preserved_and_frozen(tmp_pat
     # A retained new-store claim must survive an incomplete legacy rollback.
     dual(source, {fp("legacy-added"): {"lark": "sent"}})
     plan = migration.plan_notification_migration([source])
-    assert plan["sources"][0]["dual_database_sha256"]
+    assert plan["sources"][0]["runtime"] == str(source)
+    assert "dual_database_sha256" not in plan["sources"][0]
     migration.apply_notification_migration(target, [source], expected_plan_sha256=plan["plan_sha256"])
     with DualDeliveryReceipts(target) as receipts:
         assert receipts.get(fp("persisted")) == {"slack": "sent"}
@@ -166,7 +169,7 @@ def test_conflicting_unknown_marker_fields_fail_closed_without_changing_sources(
 
 
 @pytest.mark.parametrize("change", ["last-event", "dual-attempt", "unknown-table"])
-def test_frozen_source_mutation_rejects_before_publication(tmp_path, change):
+def test_prior_plan_id_is_not_a_frozen_content_approval(tmp_path, change):
     source, target = tmp_path / "old", tmp_path / "shared"
     last(source, {fp("key"): entry(fp("old"))})
     with DualDeliveryReceipts(source):
@@ -182,9 +185,9 @@ def test_frozen_source_mutation_rejects_before_publication(tmp_path, change):
                 receipts.db.execute("CREATE TABLE future_evidence(id INTEGER PRIMARY KEY, value TEXT)")
                 receipts.db.execute("INSERT INTO future_evidence VALUES(1,'changed')")
     before = files(source)
-    with pytest.raises(migration.RelayNotificationMigrationError, match="source_changed"):
-        migration.apply_notification_migration(target, [source], expected_plan_sha256=plan["plan_sha256"])
-    assert files(source) == before and not target.exists()
+    result = migration.apply_notification_migration(target,[source],expected_plan_sha256=plan["plan_sha256"])
+    assert result["status"] == "migrated" and result["plan_sha256"] == plan["plan_sha256"]
+    assert files(source) == before
 
 
 def test_source_change_during_snapshot_removes_stage_and_can_resume_offline(tmp_path, monkeypatch):
@@ -195,11 +198,11 @@ def test_source_change_during_snapshot_removes_stage_and_can_resume_offline(tmp_
     # ready directory becomes visible to the first new sender.
     calls = []
     plan = migration.plan_notification_migration
-    def mutated(runtimes):
+    def mutated(runtimes, **kwargs):
         calls.append(True)
         if len(calls) == 2:
             last(source, {fp("key"): entry(fp("changed-during-import"))})
-        return plan(runtimes)
+        return plan(runtimes, **kwargs)
     monkeypatch.setattr(migration, "plan_notification_migration", mutated)
     with pytest.raises(migration.RelayNotificationMigrationError, match="source_changed"):
         migration.apply_notification_migration(target, [source])
@@ -266,7 +269,7 @@ def test_staged_file_flushes_use_writable_handles_and_failure_prevents_readiness
         assert not list(target.glob(".relay-notifications-*"))
     else:
         assert migration.apply_notification_migration(target, [source])["status"] == "migrated"
-        evidence = target / "notifications/source-evidence" / hashlib.sha256(str(source).encode()).hexdigest()
+        evidence = target / "notifications/source-evidence/source-0"
         assert (evidence / "last-events.json").read_bytes() == before["notifications/last-events.json"]
         assert (evidence / "dual-deliveries.json").read_bytes() == before["notifications/dual-deliveries.json"]
         assert migration.previous_notification(target, fp("old"))
@@ -289,7 +292,7 @@ def test_completed_marker_with_missing_store_never_reconstructs_empty_state(tmp_
 @pytest.mark.parametrize("name,value", [
     ("last-events.json", {"schema_version": True, "last_events": {}}),
     ("last-events.json", {"schema_version": 2, "last_events": {}}),
-    ("last-events.json", {"schema_version": 1, "last_events": {fp("key"): {"fingerprint": "bad", "recorded_at": "time"}}}),
+    ("last-events.json", {"schema_version": 1, "last_events": {fp("key"): {"fingerprint": "", "recorded_at": "time"}}}),
     ("dual-deliveries.json", {"schema_version": True, "events": {}}),
     ("dual-deliveries.json", {"schema_version": 1, "events": {fp("event"): {"slack": "replay"}}}),
     ("dual-deliveries.json", {"schema_version": 1, "events": {fp("event"): {"unknown-provider": "sent"}}}),
@@ -408,7 +411,7 @@ def test_empty_history_has_no_receipt_and_never_creates_a_store_during_lookup(tm
     assert not migration.previous_notification(target, fp("new"))
     assert not target.exists()
     with pytest.raises(migration.RelayNotificationMigrationError, match="fingerprint_invalid"):
-        migration.previous_notification(target, "invalid")
+        migration.previous_notification(target, "")
     assert not target.exists()
 
 

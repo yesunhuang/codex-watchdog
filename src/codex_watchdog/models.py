@@ -42,7 +42,7 @@ class Instruction:
     instruction_id: str
     source: str
     prompt: str
-    prompt_sha256: str
+    prompt_sha256: Optional[str]
     created_at: str
     state: str = "queued"
     target_session_id: Optional[str] = None
@@ -71,22 +71,20 @@ class Instruction:
             instruction_id=instruction_id,
             source=source,
             prompt=prompt,
-            prompt_sha256=sha256_text(prompt),
+            prompt_sha256=None,
             created_at=utc_now(),
             target_session_id=target_session_id,
         )
 
     @classmethod
     def from_dict(cls, value: Dict[str, Any]) -> "Instruction":
-        instruction = cls(**value)
+        instruction = cls(**dict(value, prompt_sha256=value.get("prompt_sha256")))
         validate_instruction_id(instruction.instruction_id)
         validate_prompt(instruction.prompt)
         if instruction.schema_version != SCHEMA_VERSION:
             raise ValueError(
                 f"unsupported instruction schema {instruction.schema_version}"
             )
-        if instruction.prompt_sha256 != sha256_text(instruction.prompt):
-            raise ValueError("instruction prompt digest does not match content")
         if instruction.target_session_id is not None and (
             not instruction.target_session_id.strip()
             or len(instruction.target_session_id) > 256
@@ -95,7 +93,10 @@ class Instruction:
         return instruction
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        value = asdict(self)
+        if value["prompt_sha256"] is None:
+            value.pop("prompt_sha256")
+        return value
 
     def with_state(self, state: str, session_id: str, turn_id: str) -> "Instruction":
         value = self.to_dict()

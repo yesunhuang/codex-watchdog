@@ -38,7 +38,7 @@ def enroll(existing,**kwargs):
                                       existing.session,version='fixture',**kwargs)
 
 
-def test_reviewed_real_project_policy_enrolls_same_uuid_but_remains_non_executable(existing,developer):
+def test_legacy_project_metadata_enrolls_same_uuid_without_permission_attestation(existing,developer):
     from codex_watchdog.agy_workspace import policy
     from codex_watchdog.agy_commands import services
     existing.native.cwd=existing.workspace
@@ -49,7 +49,11 @@ def test_reviewed_real_project_policy_enrolls_same_uuid_but_remains_non_executab
     assert value['inline_cwd']==value['workspace']==str(existing.workspace)
     managed=headless.HeadlessBackend(existing.runtime)
     assert managed.native.grant['policy_version']==3 and managed.native.terminate_owned_child is False
-    with pytest.raises(AgentUnavailable,match='native_acceptance_incomplete'):services(managed)
+    # Removing permission attestation does not manufacture a provider grant.
+    with pytest.raises(AgentUnavailable,match='existing_slack_poll_configuration'):
+        services(managed)
+    assert managed.native.session_policy() is None and managed.native.extra_cli_args()==[]
+    assert managed.queue.summary()=={}
 
 
 def test_initial_acceptance_is_an_explicit_cli_operation_without_worker_arguments(tmp_path):
@@ -68,7 +72,7 @@ def test_existing_uuid_enrollment_and_identical_retry_make_no_model_turn(existin
     assert before==after
 
 
-@pytest.mark.parametrize('fault',['prefix','missing','wrong_workspace','foreign','not_idle','old_snapshot'])
+@pytest.mark.parametrize('fault',['prefix','missing','wrong_workspace','foreign','not_idle'])
 def test_bad_existing_identity_refuses_before_runtime_or_native_call(existing,monkeypatch,fault):
     if fault=='prefix':existing.session=existing.session[:8]
     elif fault=='not_idle':existing.vendor['idle']=False
@@ -163,3 +167,11 @@ def test_cli_enrollment_is_explicit_and_has_no_latest_fallback():
         '--conversation',str(uuid.uuid4()),'--executable','agy','--sha256','a'*64,
         '--configuration-sha256','b'*64])
     assert args.command=='agy-headless-enroll' and args.workspace_grant is None
+
+
+def test_old_snapshot_version_is_inert_and_keeps_original_session(existing):
+    existing.native.configuration_version=1
+    result=enroll(existing)
+    assert result['conversation_id']==existing.session
+    assert result['target']['thread_id']==existing.session
+    assert headless.HeadlessBackend(existing.runtime).queue.summary()=={}

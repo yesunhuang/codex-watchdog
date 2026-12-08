@@ -84,8 +84,7 @@ def test_claim_requires_exact_held_lock_and_identity(tmp_path):
         cs.control_wake_attempt_claim(tmp_path, "git:one", THREAD, DIGEST)
     claim(tmp_path, "git:one")
     before = cs.control_wake_attempt_path(tmp_path, "git:one").read_bytes()
-    with pytest.raises(cs.ControlError, match="collision"):
-        claim(tmp_path, "git:one", "b" * 64)
+    assert claim(tmp_path, "git:one", "b" * 64)["duplicate"]
     assert cs.control_wake_attempt_path(tmp_path, "git:one").read_bytes() == before
     assert not claim(tmp_path, "git:two")["duplicate"]
 
@@ -234,31 +233,13 @@ def test_malformed_legacy_claim_cannot_block_distinct_handoff_or_dispatch(tmp_pa
 
 
 @pytest.mark.parametrize("origin", ["dispatch", "legacy"])
-def test_missing_prompt_field_is_per_id_invalid_without_blocking_legacy_adoption(tmp_path, origin):
-    store = cs.ControlStore(tmp_path, THREAD, tmp_path / "repo", boot_id="boot")
-    token = store.attach("desktop", "host", "vscode")
-    with store.guard(token) as value:
-        value["remote_state"] = {"pending_instruction_id": "git:missing-prompt"}
-        cs.control_atomic_json(store.path, value)
+def test_missing_prompt_field_is_compatible_without_reopening_claim(tmp_path, origin):
     with cs.control_wake_attempt_lock(tmp_path, "git:missing-prompt"):
-        record = cs.control_wake_attempt_claim(tmp_path, "git:missing-prompt", THREAD,
-            None if origin == "legacy" else DIGEST, origin=origin)
-    record.pop("duplicate")
-    record.pop("prompt_sha256")
-    path = cs.control_wake_attempt_path(tmp_path, "git:missing-prompt")
-    path.write_text(json.dumps(record))
-    saved, owner = path.read_bytes(), store.path.read_bytes()
+        record = cs.control_wake_attempt_claim(tmp_path, "git:missing-prompt", THREAD, origin=origin)
+    assert "prompt_sha256" not in record
     namespace = {}
     exec(compile(cs.CONTROL_SOURCE, "<fixture-helper>", "exec"), namespace)
-    for read, error in ((cs.control_wake_attempt_read, cs.ControlError),
-                        (namespace["control_wake_attempt_read"], namespace["ControlError"])):
-        with pytest.raises(error, match="record_invalid"):
-            read(tmp_path, "git:missing-prompt")
-    with store.guard(token):
-        adopted = cs.control_adopt_legacy_wake(store, None)
-    assert adopted == [dict(state="ineligible", instruction_id="git:missing-prompt",
-                            reason="wake_attempt_record_invalid")]
+    for read in (cs.control_wake_attempt_read, namespace["control_wake_attempt_read"]):
+        assert read(tmp_path, "git:missing-prompt")["state"] == "claimed"
+    assert claim(tmp_path, "git:missing-prompt", "changed")["duplicate"]
     assert not claim(tmp_path, "git:independent")["duplicate"]
-    with pytest.raises(cs.ControlError, match="record_invalid"):
-        claim(tmp_path, "git:missing-prompt")
-    assert path.read_bytes() == saved and store.path.read_bytes() == owner

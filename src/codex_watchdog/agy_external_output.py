@@ -23,15 +23,12 @@ from .agy_headless import owner_identity, redacted_output, write_new
 from .agy_local_route import provider_context
 from .agy_native import (
     AgyNative,
-    customization_snapshot,
+    customization_snapshot,  # legacy import, not an execution gate
     exact_attempt_model,
-    executable_hash,
     sha,
-    user_message,
 )
 from .agy_observation import PassiveObserver, enable as enable_observer
 from .agy_queue import encoded
-from .agy_developer_policy import advisory_context_snapshot as workspace_context_snapshot
 from .agy_session_selection import validate_selection
 from .antigravity_hook import read_json, safe_path
 from .antigravity_windows import private_path
@@ -39,30 +36,8 @@ from .notifications import EnvironmentNotifier, NotificationConfig, Notification
 from .storage import FileLock, InstructionStore
 
 KIND = 'agy-external-output'
-SUPPORTED_DENY_CLASSES = (
-    'read_file',
-    'write_file',
-    'read_url',
-    'execute_url',
-    'command',
-    'mcp',
-)
-EXTERNAL_TEXT_ONLY_POLICY = {
-    'agentMode': '',
-    'toolPermission': 'strict',
-    'allowNonWorkspaceAccess': False,
-    'useG1Credits': False,
-    'modelProvider': '',
-    'disableSlashCommands': True,
-    'statusLine': False,
-    'title': False,
-    'permissions': {
-        'deny': [name + '(*)' for name in SUPPORTED_DENY_CLASSES],
-        'allow': [],
-        'ask': [],
-    },
-}
-POLICY_SHA256 = sha(encoded(EXTERNAL_TEXT_ONLY_POLICY).encode())
+# Legacy import name only; native permissions have no WatchDog digest.
+POLICY_SHA256 = None
 SUPPORTED_SCOPE = dict(
     platform='win32',
     mode='owned-windows-headless-stream-json',
@@ -87,11 +62,9 @@ def reason(error):
 
 
 class ExternalConsentedNative(AgyNative):
-    """Reviewed AgyNative subclass for explicitly consented nonempty workspaces.
+    """Native-owned permissions for an explicitly selected private workspace.
 
-    Verifies exact canonical private workspace identity without reading
-    workspace files or granting any tools. Passes concrete user-selected model
-    and effort with strict 6-class session-only deny policy (no credit overage).
+    WatchDog verifies the session address; the CLI enforces user settings.
     """
 
     def __init__(
@@ -102,7 +75,7 @@ class ExternalConsentedNative(AgyNative):
         cwd,
         *,
         expected_workspace_identity,
-        expected_context_sha256,
+        expected_context_sha256=None,
         effort,
         timeout=120,
         configuration_version=3,
@@ -129,7 +102,7 @@ class ExternalConsentedNative(AgyNative):
             raise AgentUnavailable('external_output_workspace_identity_changed')
 
     def session_policy(self):
-        return EXTERNAL_TEXT_ONLY_POLICY
+        return None
 
     def extra_cli_args(self):
         return ['--effort', self.effort]
@@ -168,8 +141,6 @@ def load_consent(runtime, *, enabled=True):
         or value.get('agent_kind') != KIND
         or value.get('owner') != owner_identity()
         or value.get('runtime') != str(runtime)
-        or value.get('policy_sha256') != POLICY_SHA256
-        or value.get('configuration_snapshot_version') not in (1, 2, 3)
     ):
         raise AgentUnavailable('external_output_consent_identity_changed')
     exact_uuid(value.get('generation'))
@@ -178,9 +149,6 @@ def load_consent(runtime, *, enabled=True):
         raise AgentUnavailable('external_output_consent_identity_changed')
     if ws != directory_identity(Path(ws['path'])):
         raise AgentUnavailable('external_output_workspace_identity_changed')
-    _validate_digest(value.get('workspace_context_sha256'), 'external_output_workspace_context_pin_invalid')
-    _validate_digest(value.get('executable_sha256'), 'external_output_executable_pin_invalid')
-    _validate_digest(value.get('configuration_sha256'), 'external_output_config_pin_invalid')
     allowed = value.get('allowed_conversations')
     if not isinstance(allowed, list) or len(allowed) > 128 or any(exact_uuid(cid) != cid for cid in allowed):
         raise AgentUnavailable('external_output_consent_conversations_invalid')
@@ -192,7 +160,6 @@ def load_consent(runtime, *, enabled=True):
         state.get('schema_version') != 1
         or type(state.get('enabled')) is not bool
         or (enabled and state['enabled'] is not True)
-        or state.get('consent_sha256') != sha((control / 'consent.json').read_bytes())
     ):
         raise AgentUnavailable('external_output_disabled_or_consent_changed')
     return value
@@ -204,8 +171,8 @@ def enable_workspace(
     *,
     channel,
     executable,
-    expected_sha256,
-    configuration_sha256,
+    expected_sha256=None,
+    configuration_sha256=None,
     authorization_reference,
     snapshot_version=3,
     allowed_conversations=(),
@@ -225,8 +192,6 @@ def enable_workspace(
     runtime = safe_path(runtime)
     workspace = safe_path(workspace)
     executable = safe_path(executable)
-    _validate_digest(expected_sha256, 'external_output_executable_pin_invalid')
-    _validate_digest(configuration_sha256, 'external_output_config_pin_invalid')
     _validate_reference(authorization_reference)
     if type(snapshot_version) is not int or snapshot_version not in (1, 2, 3):
         raise AgentUnavailable('headless_configuration_snapshot_version_unsupported')
@@ -242,11 +207,8 @@ def enable_workspace(
         or (runtime / 'agy-headless').exists()
     ):
         raise AgentUnavailable('external_output_dedicated_private_runtime_required')
-    if executable_hash(executable) != expected_sha256:
-        raise AgentUnavailable('external_output_executable_mismatch')
 
     ws_identity = directory_identity(workspace)
-    context_sha256 = workspace_context_snapshot(workspace)
     consented_cids = sorted({exact_uuid(cid) for cid in (allowed_conversations or ())})
     for cid in consented_cids:
         vendor_session(cid, workspace, database=vendor_database)
@@ -258,8 +220,6 @@ def enable_workspace(
         if (
             existing['workspace'] != ws_identity
             or existing['executable'] != str(executable)
-            or existing['executable_sha256'] != expected_sha256
-            or existing['configuration_sha256'] != configuration_sha256
             or existing['configuration_snapshot_version'] != snapshot_version
             or existing['provider'] != provider
             or existing['allowed_conversations'] != consented_cids
@@ -273,7 +233,6 @@ def enable_workspace(
                 dict(
                     schema_version=1,
                     enabled=True,
-                    consent_sha256=sha((control / 'consent.json').read_bytes()),
                 ),
             )
         enable_observer(runtime, workspace, authorization_reference, database_path=vendor_database)
@@ -299,12 +258,8 @@ def enable_workspace(
         owner=owner_identity(),
         runtime=str(runtime),
         workspace=ws_identity,
-        workspace_context_sha256=context_sha256,
         executable=str(executable),
-        executable_sha256=expected_sha256,
-        configuration_sha256=configuration_sha256,
         configuration_snapshot_version=snapshot_version,
-        policy_sha256=POLICY_SHA256,
         provider=provider,
         allowed_conversations=consented_cids,
         instruction_reference=authorization_reference,
@@ -318,7 +273,6 @@ def enable_workspace(
         dict(
             schema_version=1,
             enabled=True,
-            consent_sha256=sha((control / 'consent.json').read_bytes()),
         ),
     )
     return dict(
@@ -341,7 +295,6 @@ def disable_workspace(runtime):
             dict(
                 schema_version=1,
                 enabled=False,
-                consent_sha256=sha((control / 'consent.json').read_bytes()),
                 generation=value['generation'],
             ),
         )
@@ -491,11 +444,11 @@ def run_and_notify(
     factory = native_factory or ExternalConsentedNative
     native = factory(
         Path(consent['executable']),
-        consent['executable_sha256'],
-        consent['configuration_sha256'],
+        consent.get('executable_sha256'),
+        consent.get('configuration_sha256'),
         workspace,
         expected_workspace_identity=consent['workspace'],
-        expected_context_sha256=consent['workspace_context_sha256'],
+        expected_context_sha256=consent.get('workspace_context_sha256'),
         effort=effort,
         timeout=timeout,
         configuration_version=consent['configuration_snapshot_version'],
@@ -504,7 +457,6 @@ def run_and_notify(
     native.preflight()
 
     # Persist exclusive terminal request claim BEFORE any native execution.
-    stdin_sha256 = sha(user_message(prompt))
     with FileLock(control / 'external.lock'):
         claims_dir.mkdir(mode=0o700, exist_ok=True)
         safe_path(claims_dir)
@@ -531,12 +483,7 @@ def run_and_notify(
             launch_mode='existing_consented' if target_cid is not None else 'new_session_auto_discover',
             model=model,
             effort=effort,
-            executable_sha256=consent['executable_sha256'],
-            configuration_sha256=consent['configuration_sha256'],
-            policy_sha256=POLICY_SHA256,
             provider_channel=consent['provider']['channel'],
-            prompt_sha256=sha(prompt.encode('utf8')),
-            native_stdin_sha256=stdin_sha256,
             claimed_at=float(clock()),
         )
         write_new(claim_path, claim)
@@ -562,10 +509,8 @@ def run_and_notify(
         isinstance(native_result, dict)
         and native_result.get('outcome') == 'completed'
         and native_result.get('model') == model
-        and native_result.get('permission_mode') == 'strict'
         and isinstance(native_result.get('response'), str)
         and native_result['response'].strip()
-        and isinstance(native_result.get('response_sha256'), str)
     ):
         try:
             verified_cid = exact_uuid(native_result.get('conversation_id'))
@@ -603,7 +548,6 @@ def run_and_notify(
                 conversation_id=verified_cid,
                 model=model,
                 effort=effort,
-                response_sha256=native_result['response_sha256'],
                 auto_discovery=auto_discovery,
                 native_attempted=True,
                 notification_attempted=False,
@@ -636,7 +580,6 @@ def run_and_notify(
             conversation_id=verified_cid,
             model=model,
             effort=effort,
-            response_sha256=native_result['response_sha256'],
             channel=consent['provider']['channel'],
             claimed_at=completed_at,
         ),
@@ -653,7 +596,7 @@ def run_and_notify(
     event = NotificationEvent(
         workspace_id=workspace_id,
         event_type='agy_headless_result',
-        transition_fingerprint=sha((req_id + '\0' + verified_cid + '\0' + native_result['response_sha256']).encode()),
+        transition_fingerprint=req_id,
         subject=f'[WatchDog] Antigravity CLI ({model}) completed',
         message=redacted_body,
         relay_target=None,
@@ -680,7 +623,6 @@ def run_and_notify(
         model=model,
         effort=effort,
         channel=consent['provider']['channel'],
-        response_sha256=native_result['response_sha256'],
         auto_discovery=auto_discovery,
         notification=notified,
         native_attempted=True,
@@ -703,8 +645,8 @@ def run_cli(args):
                 args.workspace,
                 channel=args.channel,
                 executable=args.executable,
-                expected_sha256=args.sha256,
-                configuration_sha256=args.configuration_sha256,
+                expected_sha256=getattr(args, 'sha256', None),
+                configuration_sha256=getattr(args, 'configuration_sha256', None),
                 authorization_reference=args.authorization_reference,
                 snapshot_version=args.snapshot_version,
                 allowed_conversations=args.conversation or (),
