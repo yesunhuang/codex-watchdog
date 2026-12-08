@@ -130,7 +130,9 @@ class SlackThreadStore:
                     created_at=created or utc_now()), active=created is not None)
 
     def claim_reply(self, *, event_key, channel_id, thread_ts, instruction_id, text,
-                    admission=None, message_key=None, payload_sha256=None):
+                    admission=None, message_key=None, payload_sha256=None, user_id=None):
+        if user_id is not None and not valid_slack_user_id(user_id):
+            raise ValueError("reply_ticket_sender_invalid")
         if message_key is not None:
             if not isinstance(message_key, str) or not message_key:
                 raise ValueError("reply_ticket_message_identity_invalid")
@@ -147,6 +149,8 @@ class SlackThreadStore:
                 if not isinstance(previous, dict):
                     raise ValueError("reply_ticket_event_collision")
                 if previous["thread_key"] != key:
+                    raise ValueError("reply_ticket_event_collision")
+                if user_id is not None and "user_id" in previous and previous["user_id"] != user_id:
                     raise ValueError("reply_ticket_event_collision")
                 if "admission_schema" in previous and (
                         type(previous["admission_schema"]) is not int or previous["admission_schema"] != 1
@@ -167,6 +171,8 @@ class SlackThreadStore:
                     if (not isinstance(original, dict) or original.get("message_key") != message_digest
                             or original.get("thread_key") != key):
                         raise ValueError("reply_ticket_message_collision")
+                    if user_id is not None and "user_id" in original and original["user_id"] != user_id:
+                        raise ValueError("reply_ticket_message_collision")
                     return False, original.get("delivery_status")
             if admission is not None:
                 active = db.execute(
@@ -182,6 +188,8 @@ class SlackThreadStore:
                          text_chars=len(text),
                          state="dispatching", delivery_status=None, created_at=utc_now(),
                          updated_at=None, error_sha256=None)
+            if user_id is not None:
+                entry["user_id"] = user_id
             if message_digest is not None:
                 entry.update(admission_schema=1, message_key=message_digest)
                 journal.put(db, "messages", message_digest, dict(schema_version=1,

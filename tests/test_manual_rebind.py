@@ -1,6 +1,6 @@
-import hashlib
 import json
 from pathlib import Path
+import uuid
 
 import pytest
 
@@ -49,7 +49,10 @@ def test_manual_rebind_keeps_backup_and_notifies_first_new_stop_once(tmp_path, m
     assert result.status == "completed" and result.stop_count == 1
     assert result.stop_audit_id == "new-first"
     path = service.state_path("watchdog")
-    backup = path.with_name(path.name + ".backup-" + hashlib.sha256(original).hexdigest())
+    backups = list(path.parent.glob(path.name + ".backup-*"))
+    assert len(backups) == 1
+    backup = backups[0]
+    assert uuid.UUID(backup.name.rsplit(".backup-", 1)[1]).hex == backup.name.rsplit(".backup-", 1)[1]
     assert backup.read_bytes() == original
     state = json.loads(path.read_text())
     assert state["session_id"] == THREAD_B and state["schema_version"] == 2
@@ -123,7 +126,7 @@ def test_ambiguous_or_unsupported_rebind_keeps_old_state(tmp_path, monkeypatch, 
     assert not notifier.events
 
 
-def test_failed_cycle_publication_leaves_old_state_and_reusable_backup(tmp_path, monkeypatch):
+def test_failed_cycle_publication_leaves_old_state_and_independent_backups(tmp_path, monkeypatch):
     service, registry, old, new, original, notifier = setup_rebind(tmp_path, monkeypatch)
     # A transient Git pass must not advance the new thread's audit cursor.
     busy = observation(new.repo_root, blockers=("state_changed_during_observation",))
@@ -131,28 +134,41 @@ def test_failed_cycle_publication_leaves_old_state_and_reusable_backup(tmp_path,
     result = service.run_once().workspaces[0]
     assert result.stop_count == 0
     assert service.state_path("watchdog").read_bytes() == original
-    assert len(list(service.states.glob("*.backup-*"))) == 1
+    first_backups = set(service.states.glob("*.backup-*"))
+    assert len(first_backups) == 1
+    assert next(iter(first_backups)).read_bytes() == original
     service.git_adapter = FakeAdapter({str(new.repo_root): [observation(new.repo_root)]})
     assert service.run_once().workspaces[0].stop_count == 1
     assert service.run_once().workspaces[0].stop_count == 0
-    assert len(list(service.states.glob("*.backup-*"))) == 1
+    backups = set(service.states.glob("*.backup-*"))
+    assert first_backups < backups and len(backups) == 2
+    assert all(backup.read_bytes() == original for backup in backups)
 
 
-def test_snapshot_is_independent_idempotent_and_refuses_collision(tmp_path):
+def test_snapshot_backups_are_independent_and_preserve_source_cas_and_collision(tmp_path, monkeypatch):
     path = tmp_path / "state.json"
     original = b'{ "preserve": "exact bytes" }\n'
     path.write_bytes(original)
     backup = snapshot_state(path, original)
-    assert snapshot_state(path, original) == backup
+    second = snapshot_state(path, original)
+    assert second != backup
+    assert second.read_bytes() == backup.read_bytes() == original
+    assert backup.stat().st_nlink == second.stat().st_nlink == 1
     path.write_bytes(b'{}')
     assert backup.read_bytes() == original
     with pytest.raises(ValueError, match="state changed"):
         snapshot_state(path, original)
+    assert set(tmp_path.glob("*.backup-*")) == {backup, second}
     path.write_bytes(original)
     backup.write_bytes(b'wrong backup')
+    third = snapshot_state(path, original)
+    assert third not in (backup, second) and third.read_bytes() == original
+    assert backup.read_bytes() == b'wrong backup' and second.read_bytes() == original
+    fixed_id = uuid.UUID(backup.name.rsplit(".backup-", 1)[1])
+    monkeypatch.setattr("codex_watchdog.storage.uuid.uuid4", lambda: fixed_id)
     with pytest.raises(ValueError, match="backup collision"):
         snapshot_state(path, original)
-    assert path.read_bytes() == original
+    assert path.read_bytes() == original and backup.read_bytes() == b'wrong backup'
 
 
 def test_crash_after_notification_does_not_send_first_stop_twice(tmp_path, monkeypatch):

@@ -106,6 +106,13 @@ def test_parked_git_blocker_reaches_same_thread_once_with_native_processes(tmp_p
         assert dog.step(observe=False)[-1]["state"] == "observing"
         item = dog.controllers[THREAD]
         item["service"].remote_ssh_adapter.namespace["codex_executable"] = lambda: str(peer)
+        # This test begins with a newly admitted original session. Unknown
+        # historical blocker baselines are covered by test_git_attention_wake.
+        first_activation = [True]
+        def lifecycle(workspace):
+            activated = first_activation.pop() if first_activation else False
+            return dict(status='LIVE', activated=activated, notifications=())
+        monkeypatch.setattr(item['service'], '_lifecycle_state', lifecycle)
         release.touch()
         assert parent.wait(timeout=5) == 0
         assert dog.step(observe=False)[-1]["state"] == "owned"

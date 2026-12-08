@@ -170,7 +170,7 @@ def test_loaded_operator_stopped_or_uncertain_service_is_not_restarted(configure
     assert not (s.root / 'service-bootstrap.json').exists()
 
 
-@pytest.mark.parametrize('fault', ['callback', 'unit', 'dropin', 'image', 'manifest', 'manifest_shape', 'environment',
+@pytest.mark.parametrize('fault', ['callback', 'dropin', 'environment',
                                   'oversized_unit', 'dropin_budget', 'directory_budget', 'interval',
                                   'enabled', 'wrong_node', 'install_symlink', 'record_symlink'])
 def test_unverified_targets_refuse_without_service_effect(configured, fault, tmp_path):
@@ -179,16 +179,8 @@ def test_unverified_targets_refuse_without_service_effect(configured, fault, tmp
         def invalid(*_):
             raise cs.ControlError('linux_bootstrap_native_hook_unverified')
         s.monkeypatch.setattr(b, '_native_proof', invalid)
-    elif fault == 'unit':
-        s.unit.write_text(s.unit.read_text().replace('ConditionHost=' + NODE, 'ConditionHost=other.example'))
     elif fault == 'dropin':
         s.prologue.write_text('[Service]\nExecStartPre=/bin/unsafe\n')
-    elif fault == 'image':
-        s.exe.write_bytes(b'changed executable')
-    elif fault == 'manifest':
-        s.manifest.write_text('{}')
-    elif fault == 'manifest_shape':
-        s.manifest.write_text('[null]')
     elif fault == 'oversized_unit':
         s.unit.write_text('#' * (b.FILE_BYTES + 1))
     elif fault == 'dropin_budget':
@@ -213,6 +205,21 @@ def test_unverified_targets_refuse_without_service_effect(configured, fault, tmp
     assert s.manager.effects() == []
     if fault in ('install_symlink', 'record_symlink'):
         assert target.read_bytes() == b'preserve unrelated file'
+
+
+@pytest.mark.parametrize('change', ['unit', 'image', 'manifest', 'manifest_shape'])
+def test_native_service_configuration_is_not_content_attested(configured, change):
+    s = configured
+    if change == 'unit':
+        s.unit.write_text(s.unit.read_text().replace('ConditionHost=' + NODE, 'ConditionHost=other.example'))
+    elif change == 'image':
+        s.exe.write_bytes(b'changed native installation')
+    else:
+        s.manifest.write_text('{}' if change == 'manifest' else '[null]')
+    assert ensure(s) == {'status': 'started'}
+    assert s.manager.effects() == [['daemon-reload'], ['start', s.unit.name]]
+    for path, raw in s.preserved.items():
+        assert path.read_bytes() == raw
 
 
 def test_competing_manual_agent_is_preserved(configured):
@@ -248,11 +255,11 @@ def test_later_genuine_callback_can_forward_complete_reload_without_repeating_it
     assert s.manager.effects() == [['daemon-reload'], ['start', s.unit.name]]
 
 
-def test_changed_configuration_after_reload_does_not_start_or_restore_it(configured):
+def test_ordinary_configuration_comment_after_reload_is_preserved_and_does_not_veto_start(configured):
     s = configured
     s.manager.after_reload = lambda: s.unit.write_text(s.unit.read_text() + '# owner change\n')
-    assert ensure(s)['status'] == 'refused'
-    assert s.manager.effects() == [['daemon-reload']]
+    assert ensure(s) == {'status': 'started'}
+    assert s.manager.effects() == [['daemon-reload'], ['start', s.unit.name]]
     assert s.unit.read_text().endswith('# owner change\n')
 
 

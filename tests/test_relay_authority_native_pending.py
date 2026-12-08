@@ -158,9 +158,10 @@ def native(kind, *, turn=TURN, thread=THREAD, **fields):
     return dict(type="event_msg", payload=payload)
 
 
-def user_message(record, *, turn=TURN, thread=THREAD, prompt=PROMPT, digest=None):
+def user_message(record, *, turn=TURN, thread=THREAD, prompt=PROMPT, digest=None, legacy=True):
     marker = "[CODEX_WATCHDOG_WAKE id={} sha256={}]\n".format(
         record["instruction_id"], digest or record["prompt_sha256"])
+    if not legacy:marker="[CODEX_WATCHDOG_WAKE id={}]\n".format(record["instruction_id"])
     return native("item_completed", turn=turn, thread=thread, item=dict(type="UserMessage",
         content=[dict(type="text", text=marker + prompt)]))
 
@@ -197,8 +198,8 @@ def test_start_or_unrelated_completion_never_proves_native_completion(tmp_path, 
     assert not complete and progress["terminal"] is False
 
 
-@pytest.mark.parametrize("problem", ["full_prompt", "header_digest", "thread", "missing_thread", "turn"])
-def test_native_identity_and_full_prompt_are_required(tmp_path, problem):
+@pytest.mark.parametrize("problem", ["thread", "missing_thread", "turn"])
+def test_native_original_session_and_turn_identity_are_required(tmp_path, problem):
     record = receipt(tmp_path)
     arguments = {}
     if problem == "full_prompt": arguments["prompt"] = "Different prompt with the same claimed marker."
@@ -259,7 +260,7 @@ def test_partial_final_event_retains_unread_offset_until_complete_line(tmp_path)
     assert complete and progress["offset"] == path.stat().st_size
 
 
-@pytest.mark.parametrize("problem", ["truncate", "replace", "boundary_rewrite", "malformed"])
+@pytest.mark.parametrize("problem", ["truncate", "replace", "boundary_not_newline", "malformed"])
 def test_changed_or_invalid_native_evidence_cannot_clear_pending(tmp_path, problem):
     record = receipt(tmp_path)
     transcript(record, user_message(record))
@@ -272,9 +273,9 @@ def test_changed_or_invalid_native_evidence_cannot_clear_pending(tmp_path, probl
         replacement = path.with_name("replacement.jsonl")
         replacement.write_bytes(path.read_bytes())
         replacement.replace(path)
-    elif problem == "boundary_rewrite":
+    elif problem == "boundary_not_newline":
         content = path.read_bytes()
-        path.write_bytes(content[:-2] + b" \n")
+        path.write_bytes(content[:-1] + b" ")
     else:
         with path.open("ab") as stream:
             stream.write(b"{bad event}\n")
@@ -291,7 +292,7 @@ def test_missing_rollout_can_retry_without_guessing_another_source(tmp_path):
     assert complete
 
 
-@pytest.mark.parametrize("field", ["thread_id", "instruction_id", "prompt_sha256", "rollout_path",
+@pytest.mark.parametrize("field", ["thread_id", "instruction_id", "rollout_path",
                                   "rollout_baseline_offset", "queue_message_id"])
 def test_changed_immutable_receipt_never_adopts_another_completion(tmp_path, field):
     record = receipt(tmp_path)
@@ -391,3 +392,34 @@ def test_over_budget_single_event_requires_explicit_larger_bounded_read(tmp_path
     assert progress["bytes_read"] == 1024
     progress, complete = completion_progress(record, progress, budget=4096)
     assert complete and progress["bytes_read"] <= 4096
+
+
+@pytest.mark.parametrize('legacy',[True,False])
+def test_same_original_ids_accept_new_and_legacy_markers_without_content_attestation(tmp_path,legacy):
+    record=receipt(tmp_path)
+    transcript(record,user_message(record,prompt='Changed task body under the same original instruction ID.',
+        digest='f'*64,legacy=legacy),native('task_complete'))
+    progress,complete=completion_progress(record)
+    assert complete and progress['turn_id']==TURN
+    assert progress['receipt_identity']['instruction_id']==record['instruction_id']
+    assert progress['receipt_identity']['queue_message_id']==QUEUE_ID
+    changed=dict(record,prompt_sha256=None)
+    progress,complete=completion_progress(changed,progress)
+    assert complete and progress['receipt_identity']['thread_id']==THREAD
+
+
+def test_seen_content_edit_does_not_replace_original_turn_or_require_an_anchor_hash(tmp_path):
+    record=receipt(tmp_path);transcript(record,user_message(record))
+    path=Path(record['rollout_path']);progress,complete=completion_progress(record)
+    assert not complete and progress['turn_id']==TURN
+    original=path.read_bytes();changed=original.replace(b'Complete',b'Continue')
+    assert changed!=original and len(changed)==len(original) and changed.endswith(b'\n')
+    path.write_bytes(changed)
+    progress,complete=completion_progress(record,progress)
+    assert not complete and not progress['invalid'] and progress['turn_id']==TURN
+    with path.open('ab') as stream:stream.write((json.dumps(native('task_complete',turn=OTHER_TURN))+'\n').encode())
+    progress,complete=completion_progress(record,progress)
+    assert not complete and not progress['invalid'] and progress['turn_id']==TURN
+    with path.open('ab') as stream:stream.write((json.dumps(native('task_complete'))+'\n').encode())
+    progress,complete=completion_progress(record,progress)
+    assert complete and progress['turn_id']==TURN

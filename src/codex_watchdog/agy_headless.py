@@ -465,7 +465,7 @@ class HeadlessBackend:
             write_new(attempts / (attempt_key + '.claim.json'),
                 dict(schema_version=1, input_id=work['input_id'], target=self.target.to_dict(),
 
-                      model=self.binding['model'],
+                      configured_model=self.binding['model'],
                       owner=self.binding['owner'],
                      worker_epoch=self.worker['worker_epoch'], claimed_at=time.time()))
             def before_feed(child):
@@ -579,7 +579,7 @@ class HeadlessBackend:
             rendered, relay_target=self.target,
             source_thread_id=self.target.thread_id, source_born=result['completed_at'],
             presentation=managed_presentation(self.target.thread_id, model=result.get('model'),
-                                              effort=self.binding.get('effort')))
+                                              effort=result.get('returned_effort')))
         try:
             notified = notifier.notify(event).to_dict()
         except Exception as error:

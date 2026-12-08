@@ -31,3 +31,23 @@ def test_external_native_uses_cli_policy_and_accepts_missing_legacy_pins(tmp_pat
         expected_workspace_identity=directory_identity(tmp_path), effort='high')
     assert native.session_policy() is None
     assert native.extra_cli_args() == ['--effort', 'high']
+
+
+def test_schema3_existing_resume_omits_setup_effort_and_model(tmp_path,monkeypatch):
+    import subprocess
+    import uuid
+    import pytest
+    from codex_watchdog import agy_catalog,agy_presence
+    monkeypatch.setattr(agy_catalog,'private_path',lambda path:True)
+    native=ExternalConsentedNative(tmp_path/'agy',None,None,tmp_path,
+        expected_workspace_identity=agy_catalog.directory_identity(tmp_path),effort='high')
+    native.preflight=lambda:None;native.check_session=lambda session:None
+    monkeypatch.setattr(agy_presence,'busy',lambda session:False)
+    cid=str(uuid.uuid4())
+    def before_creation(argv,**kwargs):
+        assert argv[argv.index('--conversation')+1]==cid
+        assert not {'--settings','--mode','--sandbox','--model','--effort'}.intersection(argv)
+        raise RuntimeError('intercepted_before_native_creation')
+    monkeypatch.setattr(subprocess,'Popen',before_creation)
+    with pytest.raises(RuntimeError,match='intercepted_before_native_creation'):
+        native.run('existing authorized work',session=cid,expected_model=None,before_feed=lambda child:None)

@@ -483,7 +483,7 @@ class SlackReplyRelay(ExactThreadRelay):
             claimed, previous_status = self.thread_store.claim_reply(
                 event_key=stable_event_id, channel_id=channel_id, thread_ts=thread_ts,
                 instruction_id=instruction_id, text=text, admission=admission,
-                message_key=message_key, payload_sha256=fingerprint)
+                message_key=message_key, payload_sha256=fingerprint, user_id=user_id)
         except StoreBusyError:
             return SlackReplyResult("deferred")  # No claim or admission occurred.
         except Exception as exc:

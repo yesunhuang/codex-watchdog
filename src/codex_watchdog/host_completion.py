@@ -100,9 +100,13 @@ class HostCompletions:
         snapshots = StopSnapshots(self.runtime, reader=_read)
         path = snapshots.path(session, repo)
         raw = _read(path)
-        event_identity = raw.get("event") if isinstance(raw,dict) else None
-        seen = event_identity.get("invocation_id") if isinstance(event_identity,dict) else None
         raw_event = raw.get("event") if isinstance(raw, dict) else None
+        seen = raw_event.get("invocation_id") if isinstance(raw_event,dict) else None
+        if not _uuid(seen):
+            # Consume a malformed invocation under its actual original turn,
+            # without manufacturing a content fingerprint or invalid cursor.
+            seen=raw_event.get("turn_id") if isinstance(raw_event,dict) else None
+            seen=seen if _uuid(seen) else None
         baseline_turn = raw_event.get("turn_id") if isinstance(raw_event, dict) else None
         if not _uuid(baseline_turn):
             baseline_turn = fallback.get("turn_id") if isinstance(fallback, dict) else None
@@ -114,7 +118,7 @@ class HostCompletions:
                  and cursor.get("repo_path") == str(repo)
                  and timestamp(cursor.get("floor")) is not None
                  and timestamp(cursor["floor"]) <= now
-                 and (cursor.get("seen") is None or isinstance(cursor["seen"], str)
+                 and (cursor.get("seen") is None or _uuid(cursor.get("seen")) or isinstance(cursor["seen"], str)
                       and len(cursor["seen"]) == 64 and all(c in "0123456789abcdef" for c in cursor["seen"]))
                  and (cursor.get("turn_id") is None or _uuid(cursor["turn_id"])))
         if not valid:

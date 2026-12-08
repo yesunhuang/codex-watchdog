@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -118,6 +119,15 @@ def _nodes(home):
 
 def plan_authority(codex_home):
     home = Path(codex_home).expanduser().resolve()
+    root = home / 'watchdog-relay-authority'
+    intent_path = root / 'migration-intent.json'
+    intent = _safe_json(intent_path) if intent_path.exists() else {}
+    plan_id = intent.get('plan_sha256') or uuid.uuid4().hex
+    if not isinstance(plan_id, str) or re.fullmatch(r'(?:[0-9a-f]{32}|[0-9a-f]{64})', plan_id) is None:
+        raise ControlError('relay_migration_recovery_plan_changed')
+    notification_ids = intent.get('notification_plan_ids', {})
+    if not isinstance(notification_ids, dict):
+        raise ControlError('relay_migration_recovery_plan_changed')
     nodes = _nodes(home)
     sources, providers, cursors, sessions, json_sources, notification_sources = [], {}, {}, {}, {}, {}
     node_notification_sources = []
@@ -192,23 +202,32 @@ def plan_authority(codex_home):
                   if row["kind"] == "threads" and row["active"] and row["thread_id"] == thread}
         state = merge_poll_cursors(provider, copies, active)
         portable_cursors.append(dict(thread_id=thread, provider=provider, key=key, value=state))
-    from .relay_notification_migration import plan_notification_migration
+    from .relay_notification_migration import plan_notification_migration, validate_notification_migration
     for thread in sessions:
         notification_sources.setdefault(thread, [])
     for paths in notification_sources.values():
         # These indexed fingerprints include the exact session/workspace.
         # Import suppression only; no global notification row grants a ticket.
         paths.extend(node_notification_sources)
-    notifications = {thread: plan_notification_migration(paths)
-                     for thread, paths in sorted(notification_sources.items())}
+    notifications = {}
+    for thread, paths in sorted(notification_sources.items()):
+        notification_id = notification_ids.get(thread)
+        if notification_id is None and intent:
+            # Released prepared intents predate nested operation IDs. Reuse a
+            # completed staged/current migration's actual ID on recovery.
+            for candidate in (root / ('stage-' + plan_id), root / 'runtime'):
+                destination = candidate / 'session-notifications' / thread
+                if (destination / 'notifications/relay-migration.json').exists():
+                    notification_id = validate_notification_migration(destination)['plan_sha256']
+                    break
+        notifications[thread] = plan_notification_migration(paths, plan_id=notification_id)
     summary = dict(schema_version=1, nodes=[node.name for node in nodes], sources=sources,
                    sessions=sessions, records={p: len(rows) for p, rows in merged.items()},
                    quarantines={p: len(rows) for p, rows in quarantines.items()},
                    cursor_count=len(portable_cursors),
                    json_sources=[dict(path=path) for path in sorted(json_sources)])
     summary["notifications"] = {thread: value["summary"] for thread, value in notifications.items()}
-    intent = home/'watchdog-relay-authority/migration-intent.json'
-    summary['plan_sha256'] = control_read_json(intent)['plan_sha256'] if intent.exists() else uuid.uuid4().hex
+    summary['plan_sha256'] = plan_id
     return dict(home=home, nodes=nodes, summary=summary, merged=merged,
                 quarantines=quarantines, cursors=portable_cursors, notifications=notifications,
                 notification_sources=notification_sources)
@@ -307,9 +326,9 @@ def _pristine_session_selectors(root, digest, sessions, *, allow_incomplete=Fals
         # Initial whole-cluster recovery can precede its first selector. It is
         # distinct from rollback of an already published ready authority.
         intent=_safe_json(root/"migration-intent.json")
+        expected = dict(schema_version=1, plan_sha256=digest, state="prepared", codex_home=str(root.parent))
         if ((root/"cluster.json").exists() or type(intent.get("schema_version")) is not int
-                or intent!=dict(schema_version=1,
-                plan_sha256=digest,state="prepared",codex_home=str(root.parent))):
+                or any(intent.get(key) != value for key, value in expected.items())):
             raise ControlError("relay_migration_recovery_session_changed")
     directory=root/"sessions"
     _safe_path(directory)
@@ -357,9 +376,12 @@ def _validate_runtime(root, digest, *, pristine=False, allow_incomplete_selector
         validate_notification_migration(path, expected["plan_sha256"])
     if pristine:
         original = plan_authority(root.parent)
-        from .relay_notification_migration import validate_notification_pristine
+        from .relay_notification_migration import validate_notification_pristine, RelayNotificationMigrationError
         for thread, notification_plan in original['notifications'].items():
-            validate_notification_pristine(runtime/'session-notifications'/thread, notification_plan)
+            try:
+                validate_notification_pristine(runtime/'session-notifications'/thread, notification_plan)
+            except RelayNotificationMigrationError:
+                raise ControlError('relay_migration_recovery_runtime_changed') from None
         for provider in manifest.get('provider_sha256', {}):
             actual = read_snapshot(runtime/provider/'reply-tickets.sqlite3')[0]
             expected_rows = _expected_import_rows(original, provider)
@@ -450,9 +472,13 @@ def apply_authority(codex_home, quiescence, *, clock=None):
         intent = root / "migration-intent.json"
         value = dict(schema_version=1, plan_sha256=digest, state="prepared", codex_home=str(home))
         if intent.exists():
-            if control_read_json(intent) != value:
+            previous = control_read_json(intent)
+            if any(previous.get(key) != expected for key, expected in value.items()):
                 raise ControlError("relay_migration_recovery_plan_changed")
-        else:
+            value = dict(previous)
+        value['notification_plan_ids'] = {thread: notification['plan_sha256']
+                                         for thread, notification in plan['notifications'].items()}
+        if not intent.exists() or control_read_json(intent) != value:
             control_atomic_json(intent, value)
         control_atomic_json(root / "migration-manifest.json",
             dict(plan["summary"], quarantines=plan["quarantines"]))
@@ -463,17 +489,8 @@ def apply_authority(codex_home, quiescence, *, clock=None):
         stage.mkdir(parents=True, exist_ok=True, mode=0o700)
         runtime = root / "runtime"
         for provider, rows in (plan["merged"].items() if not runtime.exists() else ()):
-            expected = {(row["namespace"], row["kind"], row["key"]): row for row in rows}
-            for cursor in plan["cursors"]:
-                if cursor["provider"] == provider:
-                    namespace = provider + "/authority-cursors.json"
-                    key = cursor["thread_id"] + ":" + cursor["key"]
-                    expected[(namespace, "relay_cursors", key)] = dict(namespace=namespace, kind="relay_cursors",
-                        key=key, value=json.dumps(dict(thread_id=cursor["thread_id"], value=cursor["value"]), sort_keys=True),
-                        fingerprint=None, thread_id=cursor["thread_id"], active=0, created_at=None)
-            for row in expected.values():
-                row["value"] = json.dumps(json.loads(row["value"]), sort_keys=True,
-                                         separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            expected = {(row['namespace'], row['kind'], row['key']): row
+                        for row in _expected_import_rows(plan, provider)}
             staged = stage / provider / "reply-tickets.sqlite3"
             if staged.exists():
                 previous = read_snapshot(staged)[0]

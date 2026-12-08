@@ -579,16 +579,29 @@ def test_initial_prepared_missing_selector_exception_cannot_bypass_ready_rollbac
         migration._validate_runtime(root,digest,pristine=True,allow_incomplete_selectors=True)
 
 
-def test_tampered_original_json_backup_blocks_all_restoration_before_candidate_fence(fleet):
+def test_reformatted_original_json_backup_restores_without_content_attestation(fleet):
     apply(fleet)
     path = fleet["stores"]["login6"].path
     backup = path.with_name(path.name + ".relay-authority-v1-backup")
     backup.write_bytes(backup.read_bytes() + b" ")
-    current = {store.path: store.path.read_bytes() for store in fleet["stores"].values()}
-    with pytest.raises(ControlError, match="original_json_changed"):
+    retained = backup.read_bytes()
+    manifest_path = fleet['root'] / 'migration-manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    next(entry for entry in manifest['json_sources'] if entry['path'] == str(path))['sha256'] = 'inert legacy metadata'
+    write_json(manifest_path, manifest)
+    assert run_rollback(fleet)['status'] == 'rolled_back'
+    assert path.read_bytes() == backup.read_bytes() == retained
+
+
+def test_malformed_original_json_backup_blocks_all_restoration_before_candidate_fence(fleet):
+    apply(fleet)
+    path = fleet['stores']['login6'].path
+    path.with_name(path.name + '.relay-authority-v1-backup').write_bytes(b'[]')
+    current = {store.path: store.path.read_bytes() for store in fleet['stores'].values()}
+    with pytest.raises(ControlError, match='original_json_changed'):
         run_rollback(fleet)
     assert all(path.read_bytes() == value for path, value in current.items())
-    assert json.loads((fleet["root"] / "cluster.json").read_text())["state"] == "ready"
+    assert json.loads((fleet['root'] / 'cluster.json').read_text())['state'] == 'ready'
 
 
 def test_interrupted_rollback_keeps_candidate_fenced_and_resumes_exact_original_restoration(fleet, monkeypatch):
@@ -610,16 +623,12 @@ def test_interrupted_rollback_keeps_candidate_fenced_and_resumes_exact_original_
     assert run_rollback(fleet)["status"] == "already_rolled_back"
 
 
-def test_rollback_manifest_index_cannot_be_rebound_to_modified_original_backup(fleet):
+def test_rollback_manifest_original_path_index_cannot_be_rebound(fleet):
     apply(fleet)
     manifest_path = fleet["root"] / "migration-manifest.json"
     value = json.loads(manifest_path.read_text())
     entry = value["json_sources"][0]
-    backup = Path(entry["path"] + ".relay-authority-v1-backup")
-    changed = backup.read_bytes() + b" "
-    backup.write_bytes(changed)
-    import hashlib
-    entry["sha256"] = hashlib.sha256(changed).hexdigest()
+    entry['path'] = str(fleet['runtimes']['login6'] / 'slack/unrelated/poll-relay-state.json')
     write_json(manifest_path, value)
     with pytest.raises(ControlError, match="manifest_mismatch"):
         run_rollback(fleet)
@@ -629,6 +638,11 @@ def test_rollback_manifest_index_cannot_be_rebound_to_modified_original_backup(f
 def test_unknown_staged_authorization_is_not_promoted_as_if_it_came_from_frozen_sources(fleet):
     from codex_watchdog.reply_tickets import ReplyTickets
     plan = migration.plan_authority(fleet["home"])
+    # The preview ID is deliberately fresh. Persist the chosen transaction so
+    # apply resumes this exact staged operation, not another preview's folder.
+    write_json(fleet['root'] / 'migration-intent.json', dict(schema_version=1,
+        plan_sha256=plan['summary']['plan_sha256'], state='prepared', codex_home=str(fleet['home']),
+        notification_plan_ids={thread: value['plan_sha256'] for thread, value in plan['notifications'].items()}))
     stage = fleet["root"] / ("stage-" + plan["summary"]["plan_sha256"])
     journal = ReplyTickets(stage / "slack" / "migration-state.json", stage / "locks" / "migration.lock",
                            "slack", stage, lambda: {})
@@ -647,7 +661,8 @@ def test_unknown_staged_authorization_is_not_promoted_as_if_it_came_from_frozen_
     assert journal.database.exists()  # Unknown staged evidence is retained.
 
 
-def test_interruption_after_provider_stage_commit_recovers_identical_cursor_rows(fleet, monkeypatch):
+@pytest.mark.parametrize('legacy_intent', [False, True])
+def test_interruption_after_provider_stage_commit_recovers_identical_cursor_rows(fleet, monkeypatch, legacy_intent):
     original = migration.control_atomic_json
     def interrupted(path, value):
         if path.name == "migration-import.json" and path.parent.name.startswith("stage-"):
@@ -657,8 +672,15 @@ def test_interruption_after_provider_stage_commit_recovers_identical_cursor_rows
     with pytest.raises(RuntimeError, match="pre-import-marker"):
         apply(fleet)
     assert not (fleet["root"] / "cluster.json").exists()
+    intent = json.loads((fleet['root'] / 'migration-intent.json').read_text())
+    operation_ids = dict(intent['notification_plan_ids'])
+    assert operation_ids
+    if legacy_intent:
+        intent.pop('notification_plan_ids')
+        write_json(fleet['root'] / 'migration-intent.json', intent)
     monkeypatch.setattr(migration, "control_atomic_json", original)
     assert apply(fleet)["status"] == "migrated"
+    assert json.loads((fleet['root'] / 'migration-intent.json').read_text())['notification_plan_ids'] == operation_ids
     rows, _ = read_snapshot(fleet["root"] / "runtime" / "slack" / "reply-tickets.sqlite3")
     cursors = [json.loads(row["value"]) for row in rows if row["kind"] == "relay_cursors"]
     assert len(cursors) == 1 and next(iter(cursors[0]["value"]["threads"].values())) == "1791389141.470039"

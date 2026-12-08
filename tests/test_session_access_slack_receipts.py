@@ -85,7 +85,7 @@ def test_physical_message_collision_cannot_change_its_binding(slack, change):
         replay["user"] = fixtures.OTHER_USER  # Also an admin; binding must still match.
 
     result = relay.handle_message(replay, event_id="receipt-second")
-    assert result.status == "rejected_state_or_collision"
+    assert result.status == ("duplicate" if change == "text" else "rejected_state_or_collision")
     assert len(calls) == 1
     assert snapshot(relay.thread_store) == before
 

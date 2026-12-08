@@ -61,7 +61,7 @@ def _validate_restorations(home, manifest, digest):
             original_value = json.loads(original)
         except (OSError, ValueError, UnicodeError):
             raise ControlError("relay_rollback_original_json_unavailable") from None
-        if (not isinstance(original_value, dict)
+        if (not isinstance(original_value, dict) or type(original_value.get("schema_version")) is not int
                 or original_value.get("schema_version") not in (1, 2)):
             raise ControlError("relay_rollback_original_json_changed")
         if current != original:
@@ -131,6 +131,12 @@ def rollback_authority(home, quiescence, clock=None):
         plan = plan_authority(home)
         if plan["summary"]["nodes"] != manifest.get("nodes"):
             raise ControlError("relay_rollback_nodes_changed")
+        expected_paths = sorted(entry['path'] for entry in plan['summary']['json_sources'])
+        entries = manifest.get('json_sources')
+        if (not isinstance(entries, list) or any(not isinstance(entry, dict)
+                or not isinstance(entry.get('path'), str) for entry in entries)
+                or sorted(entry['path'] for entry in entries) != expected_paths):
+            raise ControlError('relay_rollback_manifest_mismatch')
         _quiescence(plan, quiescence, now())
         for source in manifest.get("sources", ()):
             path = _bound_path(home, source.get("path"))

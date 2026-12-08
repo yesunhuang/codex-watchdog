@@ -88,10 +88,11 @@ def native_census_available():
         pytest.skip("native census capability unavailable: %s; actual packaged proof remains required" % error)
 
 
-def test_canonical_json_matches_notification_protocol():
-    from codex_watchdog.notification_receipt_retention import _sha
-    value = {"z": [1, "非秘密"], "a": True}
-    assert helper.digest(helper.canonical(value)) == _sha(value)
+def test_fixture_canonical_json_preserves_portable_utf8_and_key_order():
+    value={'z':[1,'nonsecret-\u2603'],'a':True}
+    encoded=helper.canonical(value)
+    assert json.loads(encoded)==value and encoded.startswith(b'{"a":true,"z":')
+    assert 'nonsecret-\u2603'.encode('utf-8') in encoded
 
 
 def test_unreadable_census_model_refuses(monkeypatch):
