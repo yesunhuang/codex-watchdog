@@ -251,14 +251,12 @@ def test_full_source_target_is_rechecked(h, field, value):
     assert h.snapshot() == before
 
 
-@pytest.mark.parametrize("field,value", (("payload_sha256", "f" * 64),
-    ("message_key", CHANNEL + "\0" + "1760000999.000001")))
-def test_primary_context_collision_fails_atomically(h, field, value):
+def test_primary_message_identity_collision_fails_atomically(h):
     context = h.context()
     h.admit(context)
     before = h.snapshot()
     with pytest.raises(ValueError):
-        h.receipts.claim(replace(context, **{field: value}), "queued")
+        h.receipts.claim(replace(context, message_key=CHANNEL + "\0" + "1760000999.000001"), "queued")
     assert h.snapshot() == before
 
 
@@ -277,11 +275,9 @@ def test_event_identity_already_used_by_another_request_fails_closed(h):
     ("slack_bot_requests", "principal", None), ("slack_bot_requests", "scope", None),
     ("slack_bot_requests", "source_key", "a" * 64),
     ("slack_bot_requests", "request_id", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
-    ("slack_bot_requests", "payload_sha256", "f" * 64),
     ("events", "state", "invalid"), ("events", "admission_schema", True),
     ("events", "instruction_id", "human-instruction"), ("events", "message_key", "a" * 64),
-    ("messages", "schema_version", True), ("messages", "event_key", "a" * 64),
-    ("messages", "payload_sha256", "a" * 64)))
+    ("messages", "schema_version", True), ("messages", "event_key", "a" * 64)))
 def test_corrupt_request_chain_fails_closed_and_preserves_records(h, kind, field, value):
     context = h.context()
     h.admit(context)
@@ -293,6 +289,24 @@ def test_corrupt_request_chain_fails_closed_and_preserves_records(h, kind, field
     before = h.snapshot()
     with pytest.raises(ValueError):
         h.receipts.claim(context, "queued")
+    assert h.snapshot() == before
+
+
+@pytest.mark.parametrize("location", ("context", "request", "message"))
+def test_legacy_payload_metadata_cannot_reissue_primary_receipt(h, location):
+    context = h.context()
+    h.admit(context)
+    assert h.receipts.claim(context, "queued") is not None
+    if location == "context":
+        context = replace(context, payload_sha256="f" * 64)
+    else:
+        kind, key = (("slack_bot_requests", h.access._request_key(BOT, REQUEST)) if location == "request"
+                     else ("messages", sha256_text(context.message_key)))
+        entry = h.row(kind, key)
+        entry["payload_sha256"] = {"inert_legacy_metadata": True}
+        h.write(kind, key, entry)
+    before = h.snapshot()
+    assert h.receipts.claim(context, "queued") is None
     assert h.snapshot() == before
 
 

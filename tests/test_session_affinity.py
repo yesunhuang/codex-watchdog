@@ -675,7 +675,7 @@ def test_ticket_closed_during_destination_lookup_cannot_bind(tmp_path):
 
 
 @pytest.mark.parametrize("text", ["bind", f"bind <#{BOUND_CHANNEL2}>", "unbind"])
-def test_closed_route_receipt_collision_neither_acknowledges_nor_reapplies(tmp_path, text):
+def test_closed_route_receipt_changed_text_neither_acknowledges_nor_reapplies(tmp_path, text):
     api = MagicMock(side_effect=_info_api(BOUND_CHANNEL))
     relay = _make_relay(tmp_path, route_api=api)
     _record(relay.thread_store, 1)
@@ -686,7 +686,7 @@ def test_closed_route_receipt_collision_neither_acknowledges_nor_reapplies(tmp_p
     result = relay.handle_message(changed, event_id="E001")
     client = MagicMock()
     relay.acknowledge(changed, result, client)
-    assert result.status == "rejected_state_or_collision"
+    assert result.status == "duplicate"
     assert api.call_count == calls
     client.chat_postMessage.assert_not_called()
     assert SessionRoutes(relay.thread_store, scope=DEFAULT_CHANNEL).destination(_target(1).thread_id) == BOUND_CHANNEL
