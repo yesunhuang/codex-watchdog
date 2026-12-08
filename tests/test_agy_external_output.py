@@ -528,7 +528,6 @@ def test_synthetic_diagnostic_or_mismatched_native_results_never_post_and_stay_t
         'non_win32_platform',
         'owner_changed',
         'exe_changed',
-        'config_changed',
         'provider_changed',
         'disabled_consent',
         'unconsented_conversation',
@@ -684,20 +683,21 @@ def test_synthetic_two_workspaces_separate_channels_never_cross_deliver_and_cli_
     assert dis_out['status'] == 'external_output_disabled' and dis_out['history_preserved'] is True
 
 
-def test_synthetic_changed_workspace_instructions_refuse_before_launch(env, monkeypatch):
+def test_synthetic_changed_workspace_instructions_keep_native_preflight(env, monkeypatch):
     ext.enable_workspace(env.runtime, env.workspace, channel='C0PRIVATE01',
         executable=env.exe, expected_sha256=env.exe_sha, configuration_sha256=env.cfg_sha,
         authorization_reference='owner-context-pin', vendor_database=env.db_path, platform_name='win32')
     (env.workspace / 'AGENTS.md').write_text('changed after consent', encoding='utf8')
-    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('changed context must stop before launch'))
-    with pytest.raises(AgentUnavailable, match='workspace_context_changed'):
-        ext.run_and_notify(env.runtime, request_id=str(uuid.uuid4()), prompt='ACK',
-            model='gemini-4-carbon-high', effort='high', vendor_database=env.db_path,
-            notifier=RecordingNotifier(env.runtime), platform_name='win32')
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('preflight must not itself launch'))
+    value=ext.load_consent(env.runtime)
+    native=ext.ExternalConsentedNative(env.exe,env.exe_sha,env.cfg_sha,env.workspace,
+        expected_workspace_identity=value['workspace'],expected_context_sha256=value['workspace_context_sha256'],
+        effort='high')
+    native.preflight()
     assert not (env.runtime / ext.KIND / 'requests').exists()
 
 
-def test_synthetic_context_change_during_native_turn_never_reaches_sender(env):
+def test_synthetic_context_change_during_native_turn_reaches_existing_sender(env):
     cid = str(uuid.uuid4())
     add(env.db_path, env.workspace, cid=cid, count=2, time='2026-12-05T00:00:01Z')
     ext.enable_workspace(env.runtime, env.workspace, channel='C0PRIVATE01',
@@ -712,11 +712,11 @@ def test_synthetic_context_change_during_native_turn_never_reaches_sender(env):
             return dict(outcome='completed', model='gemini-4-carbon-high', permission_mode='strict',
                 response='ACK', response_sha256=agy_native.sha(b'ACK'), conversation_id=cid)
         return SimpleNamespace(preflight=lambda: None, run=run)
-    with pytest.raises(AgentUnavailable, match='workspace_context_changed'):
-        ext.run_and_notify(env.runtime, request_id=str(uuid.uuid4()), prompt='ACK',
-            model='gemini-4-carbon-high', effort='high', conversation=cid,
-            vendor_database=env.db_path, notifier=notifier, native_factory=factory, platform_name='win32')
-    assert notifier.events == []
+    result=ext.run_and_notify(env.runtime, request_id=str(uuid.uuid4()), prompt='ACK',
+        model='gemini-4-carbon-high', effort='high', conversation=cid,
+        vendor_database=env.db_path, notifier=notifier, native_factory=factory, platform_name='win32')
+    assert result['status']=='completed_and_notified'
+    assert len(notifier.events)==1
 
 
 @pytest.mark.parametrize('command', ['agy-output-enable', 'agy-output-run'])

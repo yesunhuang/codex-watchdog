@@ -67,6 +67,21 @@ def save(control,cid,state,value):
         db.execute('INSERT OR REPLACE INTO sessions VALUES(?,?,?,?)',(cid,state,time.time(),encoded(value)))
 
 
+def explicitly_disabled(control):
+    """An authenticated operator opt-out, never an inference from a check error."""
+    state=read_json(control/'enabled.json',4096)
+    if state.get('enabled') is not False:return False
+    if (state.get('schema_version')!=1
+            or state.get('consent_sha256')!=sha((control/'consent.json').read_bytes())):return False
+    try:consent(control,enabled=False)
+    except AgentUnavailable:
+        # Match canonical disable(): reducing authority may use the sealed
+        # owner/root/catalog proof without granting a drifted execution policy.
+        from .agy_existing_native import verify_pause_authority
+        verify_pause_authority(control)
+    return True
+
+
 def current_native_owner(session,child):
     """Read the sole native kernel holder, never process-name/history guessing."""
     from .agy_presence import busy,presence_path
@@ -625,18 +640,25 @@ class WorkspaceObserver:
             save(self.control,cid,'activation_uncertain' if claimed else 'waiting',item)
 
     def _worker(self,cid,item):
-        from .agy_commands import services,monitor
-        backend=HeadlessBackend(Path(item['runtime']))
-        backend.diagnostic_capture=self.diagnostic_capture
-        self.workers[cid]['backend']=backend
+        from .agy_commands import monitor
         try:
-            notifier,relay,poller=services(backend)
-            monitor(backend,notifier,relay,poller,poll_seconds=3)
+            backend=HeadlessBackend(Path(item['runtime']))
+            backend.diagnostic_capture=self.diagnostic_capture
+            self.workers[cid]['backend']=backend
+            monitor(backend,None,None,None,poll_seconds=3)
+            # A normal return is an explicit stop/handoff, not a failed check.
+            self.workers[cid]['stopped']=True
+        except MemoryError as error:
+            self.workers[cid]['fatal']=error
+            raise
         except Exception as error:
             from .agy_catalog import reason
             self.workers[cid]['error']=reason(error)
+            self.workers[cid]['retry_after']=time.time()+3
 
     def tick(self):
+        for worker in self.workers.values():
+            if worker.get('fatal') is not None:raise worker['fatal']
         value=consent(self.control)
         (self.control/'targets').mkdir(mode=0o700,exist_ok=True)
         if not private_path(self.control/'targets'):raise AgentUnavailable('headless_workspace_auto_targets_untrusted')
@@ -653,21 +675,21 @@ class WorkspaceObserver:
             with database(self.control) as db:
                 rows=db.execute('SELECT cid,payload FROM sessions WHERE state=? ORDER BY touched,cid LIMIT 4',(phase,)).fetchall()
             for cid,payload in rows:
-                try:item=json.loads(payload)
-                except (ValueError,TypeError):
+                item=None
+                try:
                     with database(self.control) as db,db:
-                        db.execute("UPDATE sessions SET state='malformed' WHERE cid=? AND state=?",(cid,phase))
-                    outcomes.append(dict(session=cid,status='malformed_state_preserved'));continue
-                with database(self.control) as db,db:
-                    if not db.execute('UPDATE sessions SET touched=? WHERE cid=? AND state=?',
+                        if not db.execute('UPDATE sessions SET touched=? WHERE cid=? AND state=?',
                             (time.time(),cid,phase)).rowcount:continue
-                if phase=='waiting':
-                    self.jobs={key:thread for key,thread in self.jobs.items() if thread.is_alive()}
-                    if cid not in self.jobs and len(self.jobs)<4:
-                        job=threading.Thread(target=self._activate,args=(value,cid,item),daemon=True)
-                        self.jobs[cid]=job;job.start()
-                else:
-                    try:
+                    try:item=json.loads(payload)
+                    except (ValueError,TypeError):
+                        outcomes.append(dict(session=cid,status='malformed_state_preserved'));continue
+                    if not isinstance(item,dict):raise AgentUnavailable('headless_workspace_session_state_invalid')
+                    if phase=='waiting':
+                        self.jobs={key:thread for key,thread in self.jobs.items() if thread.is_alive()}
+                        if cid not in self.jobs and len(self.jobs)<4:
+                            job=threading.Thread(target=self._activate,args=(value,cid,item),daemon=True)
+                            self.jobs[cid]=job;job.start()
+                    else:
                         if phase=='ready':
                             if time.time()<max(self.provider_retry_after,item.get('route_retry_after',0)):continue
                             from .agy_local_route import bind
@@ -675,30 +697,52 @@ class WorkspaceObserver:
                                 value['instruction_reference'],item['route_request_id'],expected_provider=value['provider'],
                                 require_private=value.get('schema_version') in (2,3))
                             save(self.control,cid,'active',item)
-                        if cid not in self.workers:
+                        previous=self.workers.get(cid)
+                        if previous and previous.get('error'):
+                            outcomes.append(dict(session=cid,status='route_or_worker_unavailable',reason=previous['error']))
+                        if (previous is None or (not previous['thread'].is_alive() and not previous.get('stopped')
+                                and time.time()>=previous.get('retry_after',0))):
                             self.workers[cid]={}
                             worker=threading.Thread(target=self._worker,args=(cid,item),daemon=True)
                             self.workers[cid]['thread']=worker;worker.start()
-                    except Exception as error:
-                        from .agy_catalog import reason
-                        if phase=='ready':
-                            if getattr(error,'code',None)==429:
-                                try:delay=min(300,max(1,int(error.headers.get('Retry-After','30'))))
-                                except (TypeError,ValueError):delay=30
-                                self.provider_retry_after=time.time()+delay
-                            item['route_retry_after']=time.time()+30;save(self.control,cid,'ready',item)
-                        outcomes.append(dict(session=cid,status='route_or_worker_unavailable',reason=reason(error)))
+                except MemoryError:raise
+                except Exception as error:
+                    from .agy_catalog import reason
+                    if phase=='ready' and isinstance(item,dict):
+                        if getattr(error,'code',None)==429:
+                            try:delay=min(300,max(1,int((getattr(error,'headers',None) or {}).get('Retry-After','30'))))
+                            except (TypeError,ValueError):delay=30
+                            self.provider_retry_after=time.time()+delay
+                        item['route_retry_after']=time.time()+30
+                        try:save(self.control,cid,'ready',item)
+                        except MemoryError:raise
+                        except Exception:pass  # Keep the original row/claim; another target still gets its turn.
+                    outcomes.append(dict(session=cid,status='route_or_worker_unavailable',reason=reason(error)))
         return dict(status='observed',outcomes=outcomes,live_workers=sum(v['thread'].is_alive() for v in self.workers.values()),
             native_identity_jobs=sum(t.is_alive() for t in self.jobs.values()))
 
     def run(self,*,once=False,poll_seconds=3):
         if not .5<=poll_seconds<=60:raise ValueError('headless_workspace_poll_interval')
-        consent(self.control)
         with FileLock(self.control/'observer.lock'):
             last=None
             try:
                 while not self.stop.is_set():
-                    result=self.tick()
+                    try:result=self.tick()
+                    except MemoryError:raise
+                    except Exception as error:
+                        from .agy_catalog import reason
+                        # Only a validated operator opt-out drains these workers.
+                        # Malformed/missing consent or enabled metadata is a check
+                        # warning and cannot tear down healthy session monitors.
+                        disabled=False
+                        try:disabled=explicitly_disabled(self.control)
+                        except MemoryError:raise
+                        except Exception:pass
+                        result=dict(status='workspace_auto_disabled' if disabled else 'workspace_observation_refused',
+                            reason=reason(error),recovery='next_monitor_cycle' if not disabled else 'explicit_enable')
+                        if disabled:
+                            print(encoded(result),flush=True)
+                            break
                     if result!=last:print(encoded(result),flush=True)
                     last=result
                     if once:break

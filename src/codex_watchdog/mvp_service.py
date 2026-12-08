@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
+import logging
 from .notification_context import source_time
 import os
 from pathlib import Path
@@ -263,6 +264,20 @@ class MvpWatchdogService:
     def state_path(self, workspace_id: str) -> Path:
         return self.states / f"{sha256_text(workspace_id)}.json"
 
+    def _isolated_workspace(self, workspace, action, cycle_id, **options) -> MvpWorkspaceResult:
+        # Include validation and error-report construction in the target's
+        # boundary: neither may prevent the next healthy target being observed.
+        try:return action(workspace, cycle_id, **options)
+        except MemoryError:raise
+        except Exception as exc:
+            digest, chars = self._error_summary(exc)
+            return MvpWorkspaceResult(
+                workspace_id=workspace.workspace_id, status="error", reason="workspace_check_failed",
+                stop_count=0, stop_audit_id=None, initial_git=None, final_git=None, wake=None,
+                notifications=(), observation_path="", state_path="", audit_path=None,
+                error_sha256=digest, error_chars=chars,
+            )
+
     def run_once(self, *, replay_latest_stop: Optional[bool] = None) -> MvpCycleResult:
         replay = self._effective_replay(replay_latest_stop)
         cycle_id = str(uuid.uuid4())
@@ -342,8 +357,9 @@ class MvpWatchdogService:
                 except (OSError, ValueError, StoreBusyError):
                     pass  # Optional source expiry cannot stall current work.
                 local_results = tuple(
-                    self._run_workspace(
+                    self._isolated_workspace(
                         workspace,
+                        self._run_workspace,
                         cycle_id,
                         replay_latest_stop=replay,
                         resume_is_ambiguous=resume_is_ambiguous,
@@ -353,11 +369,11 @@ class MvpWatchdogService:
                 )
                 remote_targets = self._remote_targets(snapshot)
                 remote_results = tuple(
-                    self._run_remote_workspace(target, cycle_id)
+                    self._isolated_workspace(target, self._run_remote_workspace, cycle_id)
                     for target in remote_targets
                 )
                 missing_remote_results = tuple(
-                    self._run_missing_remote_workspace(target, cycle_id)
+                    self._isolated_workspace(target, self._run_missing_remote_workspace, cycle_id)
                     for target in self._missing_remote_targets(snapshot, remote_targets)
                 )
                 results = (
@@ -365,6 +381,7 @@ class MvpWatchdogService:
                     *remote_results,
                     *missing_remote_results,
                 )
+        except MemoryError:raise
         except StoreBusyError as exc:
             digest, chars = self._error_summary(exc)
             return MvpCycleResult(
@@ -1275,15 +1292,29 @@ class MvpWatchdogService:
             raise ValueError("max_cycles must be a positive integer")
         replay = self._effective_replay(replay_latest_stop)
         completed = 0
+        relay_started = False
+        warnings = {}
+        def warning(action, error):
+            kind = type(error).__name__
+            if warnings.get(action) != kind:
+                logging.getLogger(__name__).warning(
+                    "WatchDog %s check failed (%s); monitoring continues, retry next cycle", action, kind)
+            warnings[action] = kind
         try:
-            if self.slack_reply_relay is not None:
-                self.slack_reply_relay.start()
             while max_cycles is None or completed < max_cycles:
+                if self.slack_reply_relay is not None and not relay_started:
+                    try:
+                        self.slack_reply_relay.start()
+                        relay_started = True
+                    except MemoryError:raise
+                    except Exception as error:warning("Slack listener startup", error)
                 result = self.run_once(replay_latest_stop=replay)
                 replay = False
                 completed += 1
                 if emit is not None:
-                    emit(result.to_dict())
+                    try:emit(result.to_dict())
+                    except MemoryError:raise
+                    except Exception as error:warning("cycle output callback", error)
                 if max_cycles is not None and completed >= max_cycles:
                     break
                 self.sleep(interval_seconds)

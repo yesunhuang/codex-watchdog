@@ -1,5 +1,16 @@
 # Existing-Native Qualification Data Schema (Portable v1)
 
+## Mutable instructions and monitor liveness — 3.4.3
+
+Workspace instructions and skills are ordinary evolving inputs. Their historical
+context digests, broad customization digests and pinned instruction-artifact
+entries remain compatible audit metadata; content equality is not an execution,
+enrollment or output-delivery gate. Editing AGENTS.md does not require another
+HOST_QUALIFIED receipt, paused control or UUID. Actual native/tool policy changes
+still use the reviewed successor workflow below. Native owner/root/UUID and
+authenticated route checks remain independent. A failed check refuses only an
+unsafe current action and warns while the monitor continues healthy targets.
+
 For an original coding peer with no WatchDog binding, the candidate's
 [`agy-workspace-bind-existing` first-binding path](antigravity-existing-first-binding.md)
 uses the same host qualification contract without a model call or strict-text

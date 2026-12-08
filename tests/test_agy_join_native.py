@@ -401,23 +401,16 @@ def test_qualified_peer_policy_drift_after_native_tools_warns_without_replay(qua
     assert peer.queue.enqueue(request,'Synthetic scoped coding','git',oid='d'*40)=='duplicate'
 
 
-def test_changed_project_context_can_be_safely_paused_and_qualified_without_reenabling_execution(
+def test_changed_project_context_continues_without_pause_or_requalification(
         qualified_env, monkeypatch):
     env=qualified_env; cid=str(uuid.uuid4()); rec,_=_enroll_strict_existing(env,cid,monkeypatch)
     authority.disable(env.control); qualify(env,cid,peer_bundle(env,cid))
     native.activate_existing_native_control(env.control)
     peer=agy_headless.HeadlessBackend(Path(rec['runtime'])); before=peer.binding_path.read_bytes()
     (env.workspace/'AGENTS.md').write_text('Updated owner-approved project assignment.\n')
-    with pytest.raises(AgentUnavailable): peer.native.preflight()
-    with pytest.raises(AgentUnavailable): authority.require(peer)
-    assert authority.disable(env.control)['status']=='workspace_auto_disabled'
+    peer.native.preflight(); authority.require(peer)
     assert peer.binding_path.read_bytes()==before and not peer.queue.has_pending()
-    with pytest.raises(AgentUnavailable): authority.require(peer)
-    qualify(env,cid,peer_bundle(env,cid,predecessor=before))
-    native.activate_existing_native_control(env.control)
-    updated=agy_headless.HeadlessBackend(peer.runtime)
-    updated.native.preflight(); authority.require(updated)
-    assert updated.target==peer.target and updated.queue.summary()==peer.queue.summary()
+    assert json.loads((env.control/'enabled.json').read_text())['enabled'] is True
 
 
 def test_drift_pause_cannot_accept_tampered_canonical_binding(qualified_env,monkeypatch):
@@ -428,7 +421,7 @@ def test_drift_pause_cannot_accept_tampered_canonical_binding(qualified_env,monk
     before=marker.read_bytes(); (env.workspace/'AGENTS.md').write_text('Changed context.\n')
     value=json.loads(peer.binding_path.read_text()); value['model']='gemini-4-neon-high'
     peer.binding_path.write_text(json.dumps(value))
-    with pytest.raises(AgentUnavailable): authority.disable(env.control)
+    with pytest.raises(AgentUnavailable): agy_headless.HeadlessBackend(peer.runtime)
     assert marker.read_bytes()==before
 
 

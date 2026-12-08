@@ -140,7 +140,8 @@ The retired `agy-output-*` commands do not provide a second user-facing relay.
 | Native UUID FLOCK held by another current writer | Preserve it; arrange an explicitly authorized graceful handoff |
 | Current root differs from the indexed root | Use an explicitly approved registered root or a verified supported rebind |
 | Existing native tool policy differs | Qualify a compatible adapter; preserve prior authority and report the mismatch |
-| Executable/configuration pin changed | Review and requalify without overwriting historical evidence |
+| Project instructions or skills changed | Continue with the existing identity and native permissions; historical content digests are advisory |
+| Actual executable/native permission policy changed | Refuse only that unsafe action and warn; review the supported successor without overwriting history |
 | Native result exists, but route/authority was lost | Retain evidence and terminal status; no completion send or replay |
 | Metadata-only observation | Report observation scope; do not claim answer text or executable Slack replies |
 

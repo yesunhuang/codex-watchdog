@@ -65,7 +65,10 @@ def test_caller_cannot_extend_the_native_grant_deadline(developer):
 @pytest.mark.parametrize('fault',['context','git_config','git_hook','git_executable','origin','branch','unreviewed_write','bad_message','outside_file'])
 def test_changed_scope_settings_and_shell_literals_fail_closed(developer,fault):
     root=Path(developer['workspace']['path'])
-    if fault=='context':(root/'.agents/new.md').write_text('unreviewed')
+    if fault=='context':
+        (root/'.agents/new.md').write_text('updated project input')
+        assert workspace.validate_grant(developer,root)==developer
+        return
     elif fault=='git_config':(root/'.git/config').write_text('changed settings')
     elif fault=='git_hook':(root/'.git/hooks/new-hook').write_text('unreviewed hook')
     elif fault=='git_executable':developer['developer_git']['sha256']='0'*64

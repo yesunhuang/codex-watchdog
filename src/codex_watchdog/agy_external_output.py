@@ -31,7 +31,7 @@ from .agy_native import (
 )
 from .agy_observation import PassiveObserver, enable as enable_observer
 from .agy_queue import encoded
-from .agy_developer_policy import context_snapshot as workspace_context_snapshot
+from .agy_developer_policy import advisory_context_snapshot as workspace_context_snapshot
 from .agy_session_selection import validate_selection
 from .antigravity_hook import read_json, safe_path
 from .antigravity_windows import private_path
@@ -127,8 +127,6 @@ class ExternalConsentedNative(AgyNative):
             raise AgentUnavailable('external_output_workspace_untrusted')
         if directory_identity(checked) != self.expected_workspace_identity:
             raise AgentUnavailable('external_output_workspace_identity_changed')
-        if workspace_context_snapshot(checked) != self.expected_context_sha256:
-            raise AgentUnavailable('external_output_workspace_context_changed')
 
     def session_policy(self):
         return EXTERNAL_TEXT_ONLY_POLICY
@@ -180,9 +178,7 @@ def load_consent(runtime, *, enabled=True):
         raise AgentUnavailable('external_output_consent_identity_changed')
     if ws != directory_identity(Path(ws['path'])):
         raise AgentUnavailable('external_output_workspace_identity_changed')
-    expected_context = _validate_digest(value.get('workspace_context_sha256'), 'external_output_workspace_context_pin_invalid')
-    if workspace_context_snapshot(Path(ws['path'])) != expected_context:
-        raise AgentUnavailable('external_output_workspace_context_changed')
+    _validate_digest(value.get('workspace_context_sha256'), 'external_output_workspace_context_pin_invalid')
     _validate_digest(value.get('executable_sha256'), 'external_output_executable_pin_invalid')
     _validate_digest(value.get('configuration_sha256'), 'external_output_config_pin_invalid')
     allowed = value.get('allowed_conversations')
@@ -248,8 +244,6 @@ def enable_workspace(
         raise AgentUnavailable('external_output_dedicated_private_runtime_required')
     if executable_hash(executable) != expected_sha256:
         raise AgentUnavailable('external_output_executable_mismatch')
-    if customization_snapshot(version=snapshot_version) != configuration_sha256:
-        raise AgentUnavailable('external_output_configuration_mismatch')
 
     ws_identity = directory_identity(workspace)
     context_sha256 = workspace_context_snapshot(workspace)
@@ -263,7 +257,6 @@ def enable_workspace(
         existing = load_consent(runtime, enabled=False)
         if (
             existing['workspace'] != ws_identity
-            or existing['workspace_context_sha256'] != context_sha256
             or existing['executable'] != str(executable)
             or existing['executable_sha256'] != expected_sha256
             or existing['configuration_sha256'] != configuration_sha256

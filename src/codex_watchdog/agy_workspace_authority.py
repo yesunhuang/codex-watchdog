@@ -57,7 +57,6 @@ def consent(control,*,enabled=True):
                 or value.get('grant',{}).get('instruction_reference')!=value.get('instruction_reference')):
             raise AgentUnavailable('headless_workspace_authority_changed')
     elif schema==2:
-        from .agy_developer_policy import context_snapshot as workspace_context_snapshot
         from .agy_external_output import POLICY_SHA256
         root=value.get('root')
         provider=value.get('provider')
@@ -72,11 +71,8 @@ def consent(control,*,enabled=True):
         _validate_reference(value.get('instruction_reference'))
         _validate_digest(value.get('executable_sha256'),'headless_workspace_authority_changed')
         _validate_digest(value.get('configuration_sha256'),'headless_workspace_authority_changed')
-        expected_context=_validate_digest(value.get('workspace_context_sha256'),'headless_workspace_authority_changed')
-        if workspace_context_snapshot(Path(root['path']))!=expected_context:
-            raise AgentUnavailable('headless_workspace_authority_changed')
+        _validate_digest(value.get('workspace_context_sha256'),'headless_workspace_authority_changed')
     elif schema==3:
-        from .agy_developer_policy import context_snapshot as workspace_context_snapshot
         from .agy_existing_native import verify_native_policy_pins
         from .agy_catalog import exact_uuid
         root=value.get('root')
@@ -96,8 +92,6 @@ def consent(control,*,enabled=True):
         exe_sha=_validate_digest(value.get('executable_sha256'),'headless_workspace_authority_changed')
         cfg_sha=_validate_digest(value.get('configuration_sha256'),'headless_workspace_authority_changed')
         expected_context=_validate_digest(value.get('workspace_context_sha256'),'headless_workspace_authority_changed')
-        if workspace_context_snapshot(Path(root['path']))!=expected_context:
-            raise AgentUnavailable('headless_workspace_authority_changed')
         if value.get('policy_sha256')!=native_policy.get('policy_sha256'):
             raise AgentUnavailable('headless_workspace_authority_changed')
         verify_native_policy_pins(
@@ -198,7 +192,7 @@ def enable_text_only(
     migrate_from_external_runtime=None,
 ):
     """Explicit per-workspace opt-in for canonical text-only managed Gemini CLI sessions."""
-    from .agy_developer_policy import context_snapshot as workspace_context_snapshot
+    from .agy_developer_policy import advisory_context_snapshot as workspace_context_snapshot
     from .agy_discovery_index import watermark
     from .agy_external_output import POLICY_SHA256
     from .agy_local_route import provider_context
@@ -216,8 +210,6 @@ def enable_text_only(
         raise AgentUnavailable('headless_workspace_separate_auto_runtime_required')
     if executable_hash(executable) != expected_sha256:
         raise AgentUnavailable('headless_executable_mismatch')
-    if customization_snapshot(version=3) != configuration_sha256:
-        raise AgentUnavailable('headless_configuration_changed')
     control.mkdir(mode=0o700, parents=False, exist_ok=True)
     if not private_path(control):
         raise AgentUnavailable('headless_workspace_new_private_auto_runtime_required')
@@ -233,7 +225,6 @@ def enable_text_only(
             previous.get('schema_version') != 2
             or previous.get('mode') != 'text-only'
             or previous.get('root') != ws_identity
-            or previous.get('workspace_context_sha256') != context_sha256
             or previous.get('provider') != provider
             or previous.get('instruction_reference') != authorization_reference
             or previous.get('executable') != str(executable)
@@ -272,7 +263,6 @@ def enable_text_only(
             or legacy.get('agent_kind') != 'agy-external-output'
             or legacy.get('owner') != owner_identity()
             or legacy.get('workspace') != ws_identity
-            or legacy.get('workspace_context_sha256') != context_sha256
             or legacy.get('executable_sha256') != expected_sha256
             or legacy.get('configuration_sha256') != configuration_sha256
             or legacy.get('policy_sha256') != POLICY_SHA256

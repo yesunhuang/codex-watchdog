@@ -159,7 +159,6 @@ def enroll_existing_text_only(
             or binding['executable'] != str(native.executable)
             or binding['executable_sha256'] != native.executable_sha256
             or binding['configuration_sha256'] != native.configuration_sha256
-            or binding['workspace_context_sha256'] != workspace_context_sha256
             or binding['policy_sha256'] != POLICY_SHA256
             or binding['model'] != model
             or binding['effort'] != effort

@@ -96,21 +96,52 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
     if not 0.25 <= poll_seconds <= 60:
         raise ValueError('headless_poll_interval')
     with backend.own_worker():
-        if once:
-            poller.lock.__enter__()
-        else:
-            poller.start()  # Keep existing listener ownership, fairness and 429 backoff.
+        poller_started = False
+        fatal_worker_error = []
+        last_observation = {}
+        def warning(action, error, *, status='headless_observation_refused'):
+            from .agy_catalog import reason
+            result = dict(status=status, session=backend.target.thread_id, action=action,
+                          reason=reason(error), error_type=type(error).__name__, recovery='next_monitor_cycle')
+            if result != last_observation.get(action):
+                print(json.dumps(result, sort_keys=True), flush=True)
+            last_observation[action] = result
+
+        def provider():
+            nonlocal notifier, relay, poller, poller_started
+            if poller is None:
+                notifier, relay, poller = services(backend)
+            if not poller_started:
+                if once:
+                    poller.lock.__enter__()
+                else:
+                    poller.start()  # Preserve listener ownership and provider backoff.
+                poller_started = True
+            return dict(status='headless_provider_ready')
+
+        try:provider()
+        except MemoryError:raise
+        except Exception as error:warning('provider',error)
+
         # The native worker does not block Git observation or provider fairness.
         def work():
             last = None
             while not backend.stop.is_set():
                 try:
-                    result = backend.work_once(notifier)
+                    # Retain queued inputs while authenticated output services
+                    # are unavailable; observation and Git still run below.
+                    result = (backend.work_once(notifier) if notifier is not None
+                              else dict(status='headless_notification_services_unavailable'))
                     if result.get('status') != 'idle' and result != last:
                         print(json.dumps(result, sort_keys=True), flush=True)
                     last = result
+                except MemoryError as error:
+                    fatal_worker_error.append(error)
+                    return
                 except Exception as error:
-                    result = dict(status='headless_action_refused', error_type=type(error).__name__)
+                    from .agy_catalog import reason
+                    result = dict(status='headless_action_refused', session=backend.target.thread_id,
+                                  reason=reason(error), error_type=type(error).__name__)
                     if result != last:
                         print(json.dumps(result), flush=True)
                     last = result
@@ -119,56 +150,102 @@ def monitor(backend, notifier, relay, poller, *, once=False, poll_seconds=2):
                 backend.stop.wait(0.25)
 
         thread = threading.Thread(target=work, name='agy-native-fifo')
-        thread.start()
-        last_observation = {}
+        thread_started = False
         try:
-            while True:
+            thread.start()
+            thread_started = True
+            while not backend.stop.is_set():
                 if not thread.is_alive() and not once:
+                    if fatal_worker_error:raise fatal_worker_error[0]
                     raise AgentUnavailable('headless_native_consumer_unavailable')
-                stop_request = backend.directory / 'stop-request.json'
-                if stop_request.exists():
-                    from .antigravity_hook import read_json
-                    requested = read_json(stop_request, 8192)
-                    if (requested.get('target') == backend.target.to_dict()
-                            and requested.get('worker_epoch') == backend.worker['worker_epoch']):
-                        break
+                try:
+                    marker = backend.binding.get('workspace_auto_acceptance')
+                    if marker is not None:
+                        from .agy_automanage import explicitly_disabled
+                        if explicitly_disabled(Path(marker['control'])):break
+                except MemoryError:raise
+                except Exception as error:warning('workspace_control',error)
+                try:
+                    stop_request = backend.directory / 'stop-request.json'
+                    if stop_request.exists():
+                        from .antigravity_hook import read_json
+                        requested = read_json(stop_request, 8192)
+                        if (requested.get('target') == backend.target.to_dict()
+                                and requested.get('worker_epoch') == backend.worker['worker_epoch']):
+                            break
+                except MemoryError:raise
+                except Exception as error:warning('stop_request',error)
                 from .agy_handoff import advance
-                actions = (lambda: lifecycle(backend, notifier), backend.observe_git,
-                           lambda: advance(backend) or dict(status='automatic'))
-                if once:
-                    actions += (poller.poll_once,)
-                for number, action in enumerate(actions):
+                actions = [('provider',provider),('git',backend.observe_git),
+                           ('handoff',lambda: advance(backend) or dict(status='automatic'))]
+                if notifier is not None:
+                    actions.append(('lifecycle',lambda: lifecycle(backend, notifier)))
+                if once and poller_started:
+                    actions.append(('poll',poller.poll_once))
+                for name, action in actions:
                     try:
                         result = action()
-                        visible = (number != 0 or result.get('activated') or result.get('dormant')
+                        visible = (name != 'lifecycle' or result.get('activated') or result.get('dormant')
                                    or result.get('notifications'))
-                        if visible and result != last_observation.get(number):
+                        if visible and result != last_observation.get(name):
                             print(json.dumps(result, sort_keys=True, default=str), flush=True)
-                        last_observation[number] = result
-                    except Exception as error:
-                        print(json.dumps(dict(status='headless_observation_refused', error_type=type(error).__name__)), flush=True)
-                InstructionStore._atomic_json(backend.directory / 'current-session.json',
-                    dict(schema_version=1, agent_kind='agy-headless', target=backend.target.to_dict(),
-                         owner=backend.worker, observed_at=utc_now(), native_busy=backend.busy,
-                         executable_reply=True, original_gui_attach=False,
-                         tool_policy=tool_policy_label(backend.binding)))
+                        last_observation[name] = result
+                    except MemoryError:raise
+                    except Exception as error:warning(name,error)
+                try:
+                    InstructionStore._atomic_json(backend.directory / 'current-session.json',
+                        dict(schema_version=1, agent_kind='agy-headless', target=backend.target.to_dict(),
+                             owner=backend.worker, observed_at=utc_now(), native_busy=backend.busy,
+                             executable_reply=poller_started, original_gui_attach=False,
+                             tool_policy=tool_policy_label(backend.binding)))
+                except MemoryError:raise
+                except Exception as error:warning('session_projection',error)
                 if once:
                     break
                 backend.stop.wait(poll_seconds)
         finally:
             backend.stop.set()
-            if once:
-                poller.lock.__exit__(None, None, None)
-            else:
-                poller.close()
-            thread.join(timeout=310)
+            try:
+                if poller_started:
+                    if once:poller.lock.__exit__(None, None, None)
+                    else:poller.close()
+            finally:
+                if thread_started:thread.join(timeout=310)
             if thread.is_alive():
                 raise AgentUnavailable('headless_native_worker_not_drained')
+            if fatal_worker_error:raise fatal_worker_error[0]
 
 
 def run(args):
     try:
-        if args.command in ('agy-headless-init','agy-headless-enroll'):
+        if args.command == 'agy-headless-run':
+            if not 0.25 <= args.poll_seconds <= 60:raise ValueError('headless_poll_interval')
+            last = None
+            while True:
+                try:
+                    backend = HeadlessBackend(args.runtime)
+                    backend.diagnostic_capture = args.diagnostic_capture
+                    monitor(backend, None, None, None, once=args.once, poll_seconds=args.poll_seconds)
+                    result = dict(status='stopped', target=backend.target.to_dict())
+                    break
+                except MemoryError:raise
+                except Exception as error:
+                    from .agy_catalog import reason
+                    from .agy_automanage import explicitly_disabled
+                    try:
+                        marker=backend.binding.get('workspace_auto_acceptance')
+                        if marker is not None and explicitly_disabled(Path(marker['control'])):
+                            result=dict(status='workspace_auto_disabled')
+                            break
+                    except MemoryError:raise
+                    except Exception:pass
+                    result = dict(status='headless_observation_refused', action='worker_startup',
+                                  reason=reason(error), error_type=type(error).__name__, recovery='next_monitor_cycle')
+                    if result != last:print(json.dumps(result, sort_keys=True), flush=True)
+                    last = result
+                    if args.once:break
+                    time.sleep(args.poll_seconds)
+        elif args.command in ('agy-headless-init','agy-headless-enroll'):
             enrolling=args.command=='agy-headless-enroll'
             from .antigravity_hook import read_json
             grant=read_json(args.workspace_grant,16384) if enrolling and args.workspace_grant else None
@@ -283,6 +360,7 @@ def run(args):
         return 0
     except KeyboardInterrupt:
         return 0
+    except MemoryError:raise
     except Exception as error:
         # Exception messages from vendor/provider paths may contain private data.
         from .agy_catalog import reason
