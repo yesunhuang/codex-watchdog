@@ -161,3 +161,22 @@ def test_100k_terminal_history_uses_indexed_current_fifo(queue):
         assert any('pending_fifo' in row[-1] for row in plan)
     queue.enqueue('current', 'current', 'slack_reply')
     assert queue.take()['input_id'] == 'current'
+
+
+def test_legacy_payload_digest_is_inert_and_claim_uses_existing_input_id(queue):
+    queue.enqueue('original', 'original prompt', 'slack_reply')
+    with queue.transaction() as db:
+        db.execute("UPDATE work SET payload_sha256='historical-metadata' WHERE input_id='original'")
+    assert queue.enqueue('original', 'original prompt', 'slack_reply') == 'duplicate'
+    work = queue.take()
+    # A historical metadata column is not an execution or terminal-write veto.
+    with queue.transaction() as db:
+        db.execute("UPDATE work SET payload_sha256='new-legacy-bytes' WHERE input_id='original'")
+    queue.finish(work, {'outcome': 'completed'})
+    restarted = HeadlessQueue(queue.path, queue.target)
+    assert restarted.take() is None
+    assert restarted.enqueue('original', 'original prompt', 'slack_reply') == 'duplicate'
+    restarted.enqueue('later', 'later prompt', 'slack_reply')
+    with restarted.transaction() as db:
+        assert db.execute("SELECT payload_sha256 FROM work WHERE input_id='later'").fetchone() == ('later',)
+    assert restarted.take()['input_id'] == 'later'

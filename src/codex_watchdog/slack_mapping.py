@@ -43,7 +43,7 @@ class SlackThreadMapping:
 
 
 class SlackThreadStore:
-    """Persist only exact Slack-thread routing and hash-only reply receipts."""
+    """Persist exact Slack-thread routing and stable-ID reply receipts."""
 
     provider = "slack"
 
@@ -131,10 +131,8 @@ class SlackThreadStore:
 
     def claim_reply(self, *, event_key, channel_id, thread_ts, instruction_id, text,
                     admission=None, message_key=None, payload_sha256=None):
-        if message_key is not None or payload_sha256 is not None:
-            if (not isinstance(message_key, str) or not message_key
-                    or not isinstance(payload_sha256, str)
-                    or re.fullmatch(r"[0-9a-f]{64}", payload_sha256) is None):
+        if message_key is not None:
+            if not isinstance(message_key, str) or not message_key:
                 raise ValueError("reply_ticket_message_identity_invalid")
         message_digest = sha256_text(message_key) if message_key is not None else None
         event_digest = sha256_text(event_key)
@@ -148,12 +146,11 @@ class SlackThreadStore:
             if event_present is not None:
                 if not isinstance(previous, dict):
                     raise ValueError("reply_ticket_event_collision")
-                if previous["thread_key"] != key or previous["text_sha256"] != sha256_text(text):
+                if previous["thread_key"] != key:
                     raise ValueError("reply_ticket_event_collision")
                 if "admission_schema" in previous and (
                         type(previous["admission_schema"]) is not int or previous["admission_schema"] != 1
-                        or previous.get("message_key") != message_digest
-                        or previous.get("payload_sha256") != payload_sha256):
+                        or previous.get("message_key") != message_digest):
                     raise ValueError("reply_ticket_event_collision")
                 return False, previous.get("delivery_status")
             if message_digest is not None:
@@ -164,12 +161,10 @@ class SlackThreadStore:
                     receipt = journal.get(db, "messages", message_digest)
                     if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
                             or receipt["schema_version"] != 1
-                            or receipt.get("payload_sha256") != payload_sha256
                             or not isinstance(receipt.get("event_key"), str)):
                         raise ValueError("reply_ticket_message_collision")
                     original = journal.get(db, "events", receipt["event_key"])
                     if (not isinstance(original, dict) or original.get("message_key") != message_digest
-                            or original.get("payload_sha256") != payload_sha256
                             or original.get("thread_key") != key):
                         raise ValueError("reply_ticket_message_collision")
                     return False, original.get("delivery_status")
@@ -184,13 +179,13 @@ class SlackThreadStore:
             if not journal.claim(db, key):
                 return False, "ticket_closed"
             entry = dict(thread_key=key, instruction_id=instruction_id,
-                         text_sha256=sha256_text(text), text_chars=len(text),
+                         text_chars=len(text),
                          state="dispatching", delivery_status=None, created_at=utc_now(),
                          updated_at=None, error_sha256=None)
             if message_digest is not None:
-                entry.update(admission_schema=1, message_key=message_digest, payload_sha256=payload_sha256)
+                entry.update(admission_schema=1, message_key=message_digest)
                 journal.put(db, "messages", message_digest, dict(schema_version=1,
-                    event_key=event_digest, payload_sha256=payload_sha256))
+                    event_key=event_digest))
             journal.put(db, "events", event_digest, entry)
         return True, None
 
@@ -217,7 +212,7 @@ class SlackThreadStore:
         value = json.loads(self.path.read_text(encoding="utf-8"))
         if (
             not isinstance(value, dict)
-            or frozenset(value) != frozenset({"schema_version", "threads", "events"})
+            or not {"schema_version", "threads", "events"} <= set(value)
             or value.get("schema_version") != SLACK_RELAY_STATE_SCHEMA_VERSION
             or not isinstance(value.get("threads"), dict)
             or not isinstance(value.get("events"), dict)
@@ -230,9 +225,9 @@ class SlackThreadStore:
                 or not isinstance(entry, dict)
             ):
                 raise ValueError("Slack relay thread state is malformed")
-            if frozenset(entry) != frozenset(
+            if not frozenset(
                 {"channel_id", "thread_ts", "target", "event_fingerprint", "created_at"}
-            ):
+            ) <= frozenset(entry):
                 raise ValueError("Slack relay thread state is malformed")
             if self.thread_key(entry["channel_id"], entry["thread_ts"]) != key:
                 raise ValueError("Slack relay thread identity is malformed")
@@ -249,26 +244,21 @@ class SlackThreadStore:
                 not isinstance(key, str)
                 or len(key) != 64
                 or not isinstance(entry, dict)
-                or frozenset(entry)
-                != frozenset(
+                or not frozenset(
                     {
                         "thread_key",
                         "instruction_id",
-                        "text_sha256",
                         "text_chars",
                         "state",
                         "delivery_status",
                         "created_at",
                         "updated_at",
-                        "error_sha256",
                     }
-                )
+                ) <= frozenset(entry)
                 or entry["state"] not in ("dispatching", "delivered", "uncertain")
                 or not isinstance(entry["thread_key"], str)
                 or len(entry["thread_key"]) != 64
                 or not isinstance(entry["instruction_id"], str)
-                or not isinstance(entry["text_sha256"], str)
-                or len(entry["text_sha256"]) != 64
                 or type(entry["text_chars"]) is not int
                 or entry["text_chars"] < 0
             ):

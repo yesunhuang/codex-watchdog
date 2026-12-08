@@ -311,7 +311,7 @@ def test_durable_audit_is_hash_only_while_terminal_output_is_spooled(
         json.loads(path.read_text(encoding="utf-8"))
         for path in tmp_path.joinpath("audit").glob("*.json")
     ]
-    assert records[0]["last_output_sha256"] == sha256_text("recognizable final output")
+    assert "last_output_sha256" not in records[0]
     assert records[0]["last_assistant_message_available"] is True
     assert "recognizable final output" not in json.dumps(records)
     spools = list(tmp_path.glob("transient/stop-output/*.json"))

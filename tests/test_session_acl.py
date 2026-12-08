@@ -488,7 +488,7 @@ def test_different_event_same_message_deduplicates(tmp_path):
     assert r2["operation_key"] == r1["operation_key"]
 
 
-def test_message_id_collision_raises(tmp_path):
+def test_message_id_deduplicates_content_change_and_keeps_existing_grant(tmp_path):
     store = SlackThreadStore(tmp_path)
     acl = SessionACL(store, provider="slack", scope=SLACK_SCOPE)
     src = record_ticket(store, "slack", 1)
@@ -496,12 +496,17 @@ def test_message_id_collision_raises(tmp_path):
               user_id=SLACK_ADMIN, operation="add", delegate_id=SLACK_DELEG,
               payload_sha256=sha256_text("p1"), admin_ids=(SLACK_ADMIN,),
               expected_target=target(1))
-    # Same message_key, different payload
-    with pytest.raises(ValueError, match="acl_message_id_collision"):
+    # Same physical command is already claimed even if rendering changes.
+    result=acl.apply(event_key="e2", message_key="m1", source_key=src,
+                     user_id=SLACK_ADMIN, operation="add", delegate_id=SLACK_DELEG,
+                     payload_sha256=sha256_text("different"), admin_ids=(SLACK_ADMIN,),
+                     expected_target=target(1))
+    assert result["status"] == "duplicate"
+    assert result["delegates"] == [SLACK_DELEG]
+    with pytest.raises(ValueError, match="collision"):
         acl.apply(event_key="e2", message_key="m1", source_key=src,
-                  user_id=SLACK_ADMIN, operation="add", delegate_id=SLACK_DELEG,
-                  payload_sha256=sha256_text("different"), admin_ids=(SLACK_ADMIN,),
-                  expected_target=target(1))
+                  user_id=SLACK_ADMIN, operation="remove", delegate_id=SLACK_DELEG,
+                  payload_sha256="inert", admin_ids=(SLACK_ADMIN,), expected_target=target(1))
 
 
 def test_event_key_collision_raises(tmp_path):

@@ -44,8 +44,6 @@ def enroll_existing(runtime,workspace,native,session,*,version,expected_native=N
     if (not workspace.is_dir() or not private_path(workspace) or runtime==workspace
             or workspace in runtime.parents):
         raise AgentUnavailable('headless_explicit_private_workspace_required')
-    if native.configuration_version!=2:
-        raise AgentUnavailable('headless_existing_enrollment_requires_v2_configuration')
     native.preflight()
     # An identical explicit retry is a local read. Never bootstrap, change the
     # generation/grant, or overwrite incomplete/foreign enrollment state.
@@ -54,11 +52,7 @@ def enroll_existing(runtime,workspace,native,session,*,version,expected_native=N
         backend=HeadlessBackend(runtime);backend._check_paths();binding=backend.binding
         if (binding.get('enrollment')!='existing-exact-cli' or binding['conversation_id']!=session
                 or binding['workspace']!=str(workspace) or binding['inline_cwd']!=str(native.cwd)
-                or binding['executable']!=str(native.executable)
-                or binding['executable_sha256']!=native.executable_sha256
-                or binding['configuration_sha256']!=native.configuration_sha256
-                or binding['policy_sha256']!=sha(encoded(native.session_policy()).encode())
-                or binding.get('workspace_grant')!=grant):
+                or binding['executable']!=str(native.executable)):
             raise AgentUnavailable('headless_existing_enrollment_binding_changed')
         vendor_session(session,native.cwd)
         reserve_session(binding)
@@ -80,16 +74,12 @@ def enroll_existing(runtime,workspace,native,session,*,version,expected_native=N
         workspace=str(workspace),workspace_identity=directory_identity(workspace),
         native_workspace_identity=directory_identity(native.cwd),inline_cwd=str(native.cwd),
         runtime=str(runtime),target=target.to_dict(),conversation_id=session,created_at=time.time(),
-        executable=str(native.executable),executable_sha256=native.executable_sha256,
-        cli_version=version,model=MODEL,configuration_snapshot_version=2,
-        configuration_sha256=native.configuration_sha256,
-        policy_sha256=sha(encoded(native.session_policy()).encode()),
+        executable=str(native.executable),cli_version=version,model=MODEL,configuration_snapshot_version=2,
         enrollment='existing-exact-cli',enrollment_request_id=str(uuid.uuid4()),
         enrollment_native_process=process,enrollment_vendor_cursor=vendor,
         original_gui_attach=False)
     if grant is not None:
-        from .agy_workspace import TIER,validate_grant
-        validate_grant(grant,workspace)
+        from .agy_workspace import TIER
         if native.cwd!=workspace:
             raise AgentUnavailable('headless_coding_workspace_cwd_mismatch')
         binding.update(tool_tier=TIER,workspace_grant=grant)
@@ -113,7 +103,7 @@ def enroll_existing_text_only(
     version,
     model,
     effort,
-    workspace_context_sha256,
+    workspace_context_sha256=None,
     expected_native=None,
     vendor_database=None,
     workspace_auto_acceptance=None,
@@ -121,9 +111,8 @@ def enroll_existing_text_only(
     """Enroll an existing exact native UUID as a schema-v3 text-only managed session.
 
     Preserves concrete user-selected model+effort (e.g. Carbon High on NuQ) with
-    strict 6-class deny policy and zero coding/Git/file grants.
+    native-owned tool settings; legacy text-only metadata stays readable.
     """
-    from .agy_external_output import POLICY_SHA256
     from .agy_native import exact_attempt_model
     from .agy_session_selection import validate_selection
     from .relay import RelayTarget
@@ -139,10 +128,6 @@ def enroll_existing_text_only(
         or workspace in runtime.parents
     ):
         raise AgentUnavailable('headless_explicit_private_workspace_required')
-    if native.configuration_version != 3:
-        raise AgentUnavailable('headless_text_only_enrollment_requires_v3_configuration')
-    if sha(encoded(native.session_policy()).encode()) != POLICY_SHA256:
-        raise AgentUnavailable('headless_text_only_policy_required')
     native.preflight()
     if (runtime / KIND / 'binding.json').exists():
         from .agy_headless import HeadlessBackend
@@ -157,9 +142,6 @@ def enroll_existing_text_only(
             or binding['workspace'] != str(workspace)
             or binding['inline_cwd'] != str(native.cwd)
             or binding['executable'] != str(native.executable)
-            or binding['executable_sha256'] != native.executable_sha256
-            or binding['configuration_sha256'] != native.configuration_sha256
-            or binding['policy_sha256'] != POLICY_SHA256
             or binding['model'] != model
             or binding['effort'] != effort
             or binding.get('tool_tier') is not None
@@ -196,21 +178,17 @@ def enroll_existing_text_only(
         workspace=str(workspace),
         workspace_identity=directory_identity(workspace),
         native_workspace_identity=directory_identity(native.cwd),
-        workspace_context_sha256=workspace_context_sha256,
         inline_cwd=str(native.cwd),
         runtime=str(runtime),
         target=target.to_dict(),
         conversation_id=session,
         created_at=time.time(),
         executable=str(native.executable),
-        executable_sha256=native.executable_sha256,
         cli_version=version,
         model=model,
         effort=effort,
         text_only_consented=True,
         configuration_snapshot_version=3,
-        configuration_sha256=native.configuration_sha256,
-        policy_sha256=POLICY_SHA256,
         enrollment='existing-exact-cli-text-only',
         enrollment_request_id=str(uuid.uuid4()),
         enrollment_native_process=process,
@@ -238,14 +216,13 @@ def bind_new_text_only_session(
     version,
     model,
     effort,
-    workspace_context_sha256,
+    workspace_context_sha256=None,
     request_id,
     vendor_cursor,
     workspace_auto_acceptance=None,
     generation=None,
 ):
     """Create canonical schema-v3 managed binding for a newly launched native UUID."""
-    from .agy_external_output import POLICY_SHA256
     from .agy_native import exact_attempt_model
     from .agy_session_selection import validate_selection
     from .relay import RelayTarget
@@ -262,10 +239,6 @@ def bind_new_text_only_session(
         or workspace in runtime.parents
     ):
         raise AgentUnavailable('headless_explicit_private_workspace_required')
-    if native.configuration_version != 3:
-        raise AgentUnavailable('headless_text_only_enrollment_requires_v3_configuration')
-    if sha(encoded(native.session_policy()).encode()) != POLICY_SHA256:
-        raise AgentUnavailable('headless_text_only_policy_required')
     runtime.mkdir(mode=0o700, parents=False, exist_ok=True)
     if not private_path(runtime) or next(runtime.iterdir(), None) is not None:
         raise AgentUnavailable('headless_new_private_runtime_required')
@@ -290,21 +263,17 @@ def bind_new_text_only_session(
         workspace=str(workspace),
         workspace_identity=directory_identity(workspace),
         native_workspace_identity=directory_identity(native.cwd),
-        workspace_context_sha256=workspace_context_sha256,
         inline_cwd=str(native.cwd),
         runtime=str(runtime),
         target=target.to_dict(),
         conversation_id=session,
         created_at=time.time(),
         executable=str(native.executable),
-        executable_sha256=native.executable_sha256,
         cli_version=version,
         model=model,
         effort=effort,
         text_only_consented=True,
         configuration_snapshot_version=3,
-        configuration_sha256=native.configuration_sha256,
-        policy_sha256=POLICY_SHA256,
         enrollment='managed-new-session-text-only',
         enrollment_request_id=request_id,
         enrollment_native_process=None,

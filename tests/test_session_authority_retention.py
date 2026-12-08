@@ -260,7 +260,7 @@ def test_expired_uncertain_history_is_not_current_pin_but_actual_native_queue_is
     assert {tuple(ref) for ref in exported["bindings"][0]["refs"]}=={
         (NAMESPACE,entry["kind"],entry["key"]) for entry in (parent,event,physical)}
     manifest=cs.control_read_json(native["authority"].manifest)
-    assert exported["sha256"]==manifest["native_pins_sha256"]
+    assert "sha256" not in exported and "native_pins_sha256" not in manifest
     with sqlite3.connect(native["home"]/"queue_1.sqlite") as db:
         assert db.execute("SELECT id,payload_json FROM queued_items").fetchall()==[(QUEUE,payload)]
 
@@ -345,7 +345,7 @@ def test_changed_source_can_abandon_only_unselected_copy_then_freshly_reprepare(
         db.execute("UPDATE records SET value=? WHERE kind='slack_bot_grants' AND key='grant'",
                    (json.dumps(dict(original,future_choice="new-current-state")),))
     source=native["source"].read_bytes()
-    with pytest.raises(cs.ControlError,match="recovery_state_changed"):
+    with pytest.raises(cs.ControlError,match="recovery_(state|runtime)_changed"):
         migrate(native)
     assert abandon(native,intent)["status"]=="abandoned"
     assert not (root/"migration-intent.json").exists()

@@ -34,9 +34,8 @@ def legacy_hooks(root: Path, runtime: Path) -> dict:
 @pytest.mark.parametrize("field,value", [
     ("schema_version", True), ("schema_version", 2),
     ("platform", "macos"), ("architecture", "arm64"), ("version", "0.0.0"),
-    ("files", {"codex-watchdog": "0" * 64}),
 ])
-def test_candidate_manifest_refuses_wrong_identity_or_hash(tmp_path, monkeypatch, field, value):
+def test_candidate_manifest_refuses_wrong_package_identity(tmp_path, monkeypatch, field, value):
     from codex_watchdog import __version__
 
     executable = tmp_path / "codex-watchdog"
@@ -101,6 +100,7 @@ def test_source_upgrade_reuses_runtime_without_touching_provider_or_trust(instal
     assert package.install_package(bundle, config, codex) == {"status": "installed", "runtime_reused": True}
     profile = package.load_profile(config)
     assert profile["runtime"] == str(runtime)
+    assert profile["schema_version"] == 2 and all(value is None for value in profile["files"].values())
     assert all(path.read_bytes() == raw for path, raw in before.items())
     assert {p.name for p in (config / "bin").iterdir()} == set(package.PACKAGE_FILES)
 
@@ -129,14 +129,17 @@ def test_package_upgrade_snapshots_previous_files_and_preserves_profile(installa
     after = package.load_profile(config)
     assert after["runtime"] == str(runtime) and after["future_feature"] == profile["future_feature"]
     for name, raw in before.items():
-        backup = (config / "bin" / name).with_name(name + ".backup-" + profile["files"][name])
-        assert backup.read_bytes() == raw
+        backups = list((config / "bin").glob(name + ".backup-*"))
+        assert len(backups) == 1 and backups[0].read_bytes() == raw
     assert (config / "bin/codex-watchdog").read_bytes() == b"next tested executable"
 
 
 def test_failed_profile_publication_rolls_back_every_replaced_file(installation, monkeypatch):
     bundle, config, codex, _ = installation
     package.install_package(bundle, config, codex)
+    legacy = package.load_profile(config)
+    legacy.update(schema_version=1,files={name:'legacy-release-pin' for name in package.PACKAGE_FILES})
+    write_json(config/package.PROFILE_NAME,legacy)
     previous = {name: (config / "bin" / name).read_bytes() for name in package.PACKAGE_FILES}
     profile_bytes = (config / package.PROFILE_NAME).read_bytes()
     for name in package.PACKAGE_FILES:
@@ -180,7 +183,7 @@ def test_interrupted_snapshot_never_publishes_a_partial_backup(tmp_path, monkeyp
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_unknown_existing_file_and_modified_owned_file_are_not_overwritten(installation):
+def test_unknown_file_is_preserved_and_explicit_repair_backs_up_modified_owned_file(installation):
     bundle, config, codex, _ = installation
     destination = config / "bin"
     destination.mkdir()
@@ -191,9 +194,10 @@ def test_unknown_existing_file_and_modified_owned_file_are_not_overwritten(insta
     (destination / "codex-watchdog").unlink()
     package.install_package(bundle, config, codex)
     (destination / "codex-watchdog").write_bytes(b"user modified")
-    with pytest.raises(package.PackageError, match="existing_install_conflict"):
-        package.install_package(bundle, config, codex)
-    assert (destination / "codex-watchdog").read_bytes() == b"user modified"
+    assert package.install_package(bundle, config, codex)["status"] == "installed"
+    assert (destination / "codex-watchdog").read_bytes() == (bundle / "codex-watchdog").read_bytes()
+    backups = list(destination.glob("codex-watchdog.backup-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == b"user modified"
 
 
 def test_live_foreground_owner_blocks_replacement(installation):
@@ -280,3 +284,34 @@ def test_hook_symlink_is_preserved(installation):
     with pytest.raises(package.PackageError, match="symlink_write_refused"):
         package.install_packaged_hooks(config, codex)
     assert original.read_bytes() == before and (codex / "hooks.json").is_symlink()
+
+
+@pytest.mark.parametrize('schema', [1, 2])
+def test_profile_migration_reuses_state_without_runtime_content_hashes(installation, monkeypatch, schema):
+    bundle, config, codex, runtime = installation
+    package.install_package(bundle, config, codex)
+    profile = package.load_profile(config)
+    profile.update(schema_version=schema, files={name:'obsolete-native-content-pin' for name in package.PACKAGE_FILES},
+        future_setting={'retain':True})
+    write_json(config/package.PROFILE_NAME, profile)
+    previous_profile = (config/package.PROFILE_NAME).read_bytes()
+    protected = {path:path.read_bytes() for path in (runtime/'journal-retain.json',config/'slack-relay.json',codex/'hooks.json',codex/'config.toml')}
+    monkeypatch.setattr(package, 'file_hash', lambda path:pytest.fail('runtime install/hook code must not hash'))
+    package.packaged_hooks(config,codex)
+    assert package.install_package(bundle,config,codex)['status']=='installed'
+    after=package.load_profile(config)
+    assert after['schema_version']==2 and after['files']=={name:None for name in package.PACKAGE_FILES}
+    assert after['future_setting']==profile['future_setting'] and after['runtime']==str(runtime)
+    assert all(path.read_bytes()==raw for path,raw in protected.items())
+    assert any(path.read_bytes()==previous_profile for path in config.glob(package.PROFILE_NAME+'.backup-*'))
+
+
+def test_candidate_metadata_does_not_pin_executable_content(tmp_path, monkeypatch):
+    from codex_watchdog import __version__
+    executable=tmp_path/'codex-watchdog'
+    executable.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+(62).to_bytes(2,'little'))
+    monkeypatch.setattr(package,'architecture',lambda:'x64')
+    write_json(tmp_path/'package-manifest.json',dict(schema_version=1,platform='linux',architecture='x64',
+        version=__version__,files={'codex-watchdog':'old-release-checksum-is-not-a-runtime-gate'}))
+    monkeypatch.setattr(package,'file_hash',lambda path:pytest.fail('runtime candidate validation must not hash'))
+    package.validate_bundle(tmp_path)

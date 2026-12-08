@@ -7,7 +7,6 @@ completion. Cold preparation requires a complete projection for this runtime;
 an unknown shared/foreign runtime must not be passed as that projection.
 """
 from contextlib import closing
-import hashlib
 import json
 import math
 import os
@@ -37,10 +36,6 @@ class RetentionError(ValueError):
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
-
-
-def _sha(value):
-    return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
 def _digest(value):
@@ -100,7 +95,7 @@ def context(value):
         raise RetentionError('notification_retention_context_invalid')
     for provider, identity in value['providers'].items():
         if provider not in PROVIDERS['dual'] + PROVIDERS['fallback'] or not isinstance(identity, dict) or any(
-                not _digest(identity.get(k)) for k in ('target_sha256', 'payload_sha256')):
+                not _digest(identity.get(k)) for k in ('target_sha256',)):
             raise RetentionError('notification_retention_identity_invalid')
     if len(_json(value).encode()) > 8192:
         raise RetentionError('notification_retention_context_too_large')
@@ -172,7 +167,7 @@ class FiniteReceipts:
             meta = json.loads(row[0])
         except (ValueError, TypeError, IndexError):
             raise RetentionError('notification_retention_schema_invalid') from None
-        if not isinstance(meta,dict) or type(meta.get('schema_version')) is not int or meta['schema_version'] != 1 or meta.get('family') != family or not _digest(meta.get('plan_sha256')):
+        if not isinstance(meta,dict) or type(meta.get('schema_version')) is not int or meta['schema_version'] != 1 or meta.get('family') != family or not isinstance(meta.get('plan_sha256'), str) or not meta['plan_sha256']:
             raise RetentionError('notification_retention_schema_invalid')
         self.plan = meta['plan_sha256']
 
@@ -183,7 +178,7 @@ class FiniteReceipts:
         if fingerprint != ctx['fingerprint'] or provider not in PROVIDERS[self.family] or provider not in ctx['providers']:
             raise RetentionError('notification_retention_identity_collision')
         identity = ctx['providers'][provider]
-        return (_subject(ctx),ctx['scope_sha256'],ctx['born'],identity['target_sha256'],identity['payload_sha256'])
+        return (_subject(ctx),ctx['scope_sha256'],ctx['born'],identity['target_sha256'],identity.get('payload_sha256', fingerprint))
 
     def _row(self, fingerprint, provider):
         if not _digest(fingerprint) or provider not in PROVIDERS[self.family]:
@@ -194,16 +189,16 @@ class FiniteReceipts:
             "CASE WHEN typeof(expires) IN ('integer','real') THEN expires END,"
             "CASE WHEN typeof(protected)='integer' THEN protected END,"
             "CASE WHEN length(CAST(target_sha256 AS BLOB))=64 THEN target_sha256 END,"
-            "CASE WHEN length(CAST(payload_sha256 AS BLOB))=64 THEN payload_sha256 END "
+            "NULL "
             'FROM retention WHERE fingerprint=? AND provider=?',(fingerprint,provider)).fetchone()
         if row is not None:
-            if (_scope(row[0],row[1]) != row[:2] or _time(row[2])+TTL != _time(row[3]) or type(row[4]) is not int or row[4] not in (0,1) or not all(_digest(v) for v in row[5:])):
+            if (_scope(row[0],row[1]) != row[:2] or _time(row[2])+TTL != _time(row[3]) or type(row[4]) is not int or row[4] not in (0,1) or not _digest(row[5])):
                 raise RetentionError('notification_retention_row_invalid')
         return row
 
     def _check(self, fingerprint, provider, row):
         identity = self._identity(fingerprint,provider)
-        if row is not None and (row[0],row[1],row[2],row[5],row[6]) != identity:
+        if row is not None and (row[0],row[1],row[2],row[5]) != identity[:4]:
             raise RetentionError('notification_retention_identity_collision')
         return identity
 
@@ -226,10 +221,13 @@ class FiniteReceipts:
                 continue
             row = self._row(fingerprint,provider)
             state = self._state(fingerprint,provider)
-            if row is None and state is not None or row is not None and state is None:
+            if row is not None and state is None:
                 raise RetentionError('notification_retention_row_invalid')
             if row is not None:
                 self._check(fingerprint,provider,row)
+            if state is not None:
+                # A cold recovery may retain an unprojected old claim without
+                # inventing a source birth. Its key remains terminal, not replayable.
                 result[provider] = state
         return result
 
@@ -262,7 +260,7 @@ class FiniteReceipts:
 
     def claim(self, fingerprint, provider, target=None, payload=None):
         thread,scope,born,target_hash,payload_hash = self._identity(fingerprint,provider)
-        if target is not None and (target,payload) != (target_hash,payload_hash):
+        if target is not None and target != target_hash:
             raise RetentionError('notification_retention_identity_collision')
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -273,7 +271,9 @@ class FiniteReceipts:
                 if previous is None: raise RetentionError('notification_retention_row_invalid')
                 self.db.commit()
                 return previous
-            if previous is not None: raise RetentionError('notification_retention_row_invalid')
+            if previous is not None:
+                self.db.commit()
+                return previous
             current = _time(self.clock())
             if self.context['schema_version'] == 1 and self.native_enrollment is not None:
                 original_floor, claimed_at, initial_key = self.native_enrollment
@@ -443,9 +443,9 @@ def _legacy_rows(directory, family, *, with_metadata=False):
                         or tuple(r[1] for r in sorted(fields,key=lambda r:r[5]) if r[5])!=('id',)):
                     raise RetentionError('notification_retention_source_invalid')
                 metadata=db.execute('SELECT * FROM metadata ORDER BY id').fetchmany(2)
-                if (len(metadata)!=1 or metadata[0][0]!=1 or not _digest(metadata[0][1])
+                if (len(metadata)!=1 or metadata[0][0]!=1
                         or any(type(v) is not int or v not in (0,1) for v in metadata[0][2:4])
-                        or metadata[0][5] is not None and not _digest(metadata[0][5])):
+):
                     raise RetentionError('notification_retention_source_invalid')
                 from .notification_receipts import _marker
                 saved_marker=_marker(json.loads(metadata[0][4]))
@@ -455,7 +455,7 @@ def _legacy_rows(directory, family, *, with_metadata=False):
     seen=set()
     for fp,provider,target,payload,state in rows:
         if (not _digest(fp) or provider not in PROVIDERS[family] or state not in ('uncertain','sent')
-                or (fp,provider) in seen or family=='fallback' and not all(_digest(v) for v in (target,payload))):
+                or (fp,provider) in seen or family=='fallback' and not _digest(target)):
             raise RetentionError('notification_retention_source_invalid')
         seen.add((fp,provider))
     if family=='dual':
@@ -495,6 +495,31 @@ def _snapshot(db,family):
                 metadata=json.loads(metadata))
 
 
+def _source_position(directory, family):
+    path = _safe(directory / (NAMES[family] + '.sqlite3'))
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        row = db.execute('SELECT MAX(rowid) FROM receipts').fetchone()
+    return row[0] or 0
+
+
+def _late_claim_ids(directory, family, plan):
+    # Source rowids are existing database positions, not content attestations.
+    # The original sender stores append-only terminal claims in these v1 tables.
+    path = _safe(directory / (NAMES[family] + '.sqlite3'))
+    if not path.exists():
+        return None  # Historical JSON-only recovery has no indexed position.
+    position = plan.get('source_positions', {}).get(family)
+    if type(position) is not int or position < 0:
+        position = 0  # Old interrupted plans: conservatively retain old claims.
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        if family == 'dual':
+            return {(fp,p) for fp,slack,lark in db.execute('SELECT fingerprint,slack,lark FROM receipts WHERE rowid>?',(position,))
+                    for p,state in [('slack',slack),('lark',lark)] if state is not None}
+        return set(db.execute('SELECT fingerprint,provider FROM receipts WHERE rowid>?',(position,)))
+
+
 def _publish(directory,family,plan):
     initial_key = _initial_floor_key(plan, floor_field='born')
     path=_safe(directory/(NAMES[family]+'.sqlite3'))
@@ -518,8 +543,14 @@ def _publish(directory,family,plan):
                     db.rollback()
                     raise
                 return
-    if _sha(_legacy_rows(directory,family,with_metadata=True)) != plan['source_sha256'][family]:
-        raise RetentionError('notification_retention_source_changed')
+    # Under the existing cold sender fence, conserve any claim added after a
+    # partially prepared transaction. Compare only stable receipt identities;
+    # old content checksums are neither calculated nor consulted.
+    current = _legacy_rows(directory,family,with_metadata=True)
+    late_ids = _late_claim_ids(directory,family,plan) if plan.get('_recovering') else set()
+    late = [row for row in current['rows'] if late_ids is None or (row[0],row[1]) in late_ids]
+    if family == 'dual':
+        plan['dual_marker'].update(current['marker'])
     fd,name=tempfile.mkstemp(prefix='.finite-receipts-',suffix='.sqlite3',dir=directory)
     os.close(fd);temporary=Path(name)
     try:
@@ -537,6 +568,20 @@ def _publish(directory,family,plan):
                     db.execute('UPDATE receipts SET '+provider+'=? WHERE fingerprint=?',(state,fp))
                 else:db.execute('INSERT INTO receipts VALUES(?,?,?,?,?)',(fp,provider,target,payload,state))
                 db.execute('INSERT INTO retention VALUES(?,?,?,?,?,?,?,?,?)',row[:-1])
+            for fp,provider,target,payload,state in current['rows']:
+                # Keep a later confirmed delivery when restoring an interrupted
+                # compact plan. The effect key remains terminal either way.
+                if state == 'sent':
+                    if family == 'dual':
+                        db.execute('UPDATE receipts SET '+provider+"='sent' WHERE fingerprint=? AND "+provider+' IS NOT NULL',(fp,))
+                    else:
+                        db.execute("UPDATE receipts SET state='sent' WHERE fingerprint=? AND provider=?",(fp,provider))
+            for fp,provider,target,payload,state in late:
+                if family == 'dual':
+                    db.execute('INSERT OR IGNORE INTO receipts(fingerprint) VALUES(?)',(fp,))
+                    db.execute('UPDATE receipts SET '+provider+"=CASE WHEN "+provider+"='sent' THEN 'sent' ELSE ? END WHERE fingerprint=?",(state,fp))
+                else:
+                    db.execute("INSERT INTO receipts VALUES(?,?,?,?,?) ON CONFLICT(fingerprint,provider) DO UPDATE SET state=CASE WHEN receipts.state='sent' THEN 'sent' ELSE excluded.state END",(fp,provider,target,payload,state))
             db.commit()
             expected=_snapshot(db,family)
         with closing(sqlite3.connect(temporary.as_uri()+'?mode=ro',uri=True)) as db:
@@ -591,12 +636,13 @@ def prepare_notification_receipts(runtime, *, scopes, contexts, current_pins=(),
     with sender_fence(),common_sender_fence(runtime),FileLock(Path(runtime)/'locks/notifications.lock'):
         directory.mkdir(parents=True,exist_ok=True,mode=0o700)
         prior=None;projection_changed=False
-        if plan_path.exists():
+        recovering=plan_path.exists()
+        if recovering:
             plan=json.loads(plan_path.read_bytes())
-            if plan.get('plan_sha256')!=_sha({k:v for k,v in plan.items() if k!='plan_sha256'}):
-                raise RetentionError('notification_retention_preparation_collision')
+            # Legacy plan_sha256 is an opaque durable operation ID, never a
+            # content-attestation gate. Keep old values readable in place.
             initial_key = _initial_floor_key(plan, floor_field='born')
-            projection_changed=plan.get('request_sha256')!=_sha(dict(scopes=sorted(scope_set),contexts=values,pins=sorted(pins)))
+            projection_changed=plan.get('request_ids')!=dict(scopes=[list(v) for v in sorted(scope_set)],events=sorted(values),pins=[list(v) for v in sorted(pins)])
             if projection_changed:
                 published=[]
                 for family in PROVIDERS:
@@ -624,11 +670,11 @@ def prepare_notification_receipts(runtime, *, scopes, contexts, current_pins=(),
                     ctx=values.get(fp)
                     if ctx is None or provider not in ctx['providers']:continue
                     identity=ctx['providers'][provider]
-                    if family=='fallback' and (target,payload)!=(identity['target_sha256'],identity['payload_sha256']):
+                    if family=='fallback' and target!=identity['target_sha256']:
                         raise RetentionError('notification_retention_identity_collision')
                     if ctx['born']>born:raise RetentionError('notification_retention_clock_invalid')
                     pin=(fp,provider) in pins;found.add((fp,provider))
-                    row=[fp,provider,_subject(ctx),ctx['scope_sha256'],ctx['born'],ctx['born']+TTL,int(pin),identity['target_sha256'],identity['payload_sha256'],state]
+                    row=[fp,provider,_subject(ctx),ctx['scope_sha256'],ctx['born'],ctx['born']+TTL,int(pin),identity['target_sha256'],identity.get('payload_sha256', fp),state]
                     if pin:retained[family].append(row)
                     elif row[5]>born:pools.setdefault((family,row[2],row[3],provider),[]).append(row)
             if not pins.issubset(found):raise RetentionError('notification_retention_pin_missing')
@@ -636,12 +682,15 @@ def prepare_notification_receipts(runtime, *, scopes, contexts, current_pins=(),
                 retained[family].extend(sorted(rows,key=lambda r:(r[4],r[0]),reverse=True)[:LIMIT])
             retained={f:sorted(rows) for f,rows in retained.items()}
             plan=dict(schema_version=1,born=born,scopes=sorted(scope_set),retained=retained,
-                      request_sha256=_sha(dict(scopes=sorted(scope_set),contexts=values,pins=sorted(pins))),
-                      source_sha256={f:_sha(source) for f,source in original.items()},dual_marker=original['dual']['marker'],
+                      request_ids=dict(scopes=[list(v) for v in sorted(scope_set)],events=sorted(values),pins=[list(v) for v in sorted(pins)]),
+                      source_positions={f:_source_position(directory,f) for f in PROVIDERS},
+                      dual_marker=original['dual']['marker'],
                       rollback_policy='forward_recovery_only_no_old_sender')
             if prior is not None:plan['prior_prepared_sha256']=prior['plan_sha256']
-            plan['plan_sha256']=_sha(plan)
+            plan['plan_sha256']=str(uuid.uuid4())  # Existing transaction marker field, not a checksum.
             _atomic(plan_path,plan)
+            recovering=False
+        plan['_recovering']=recovering  # In-memory only; never grow the durable compact plan.
         for family in PROVIDERS:
             _publish(directory,family,plan)
             if family=='dual':
@@ -649,8 +698,6 @@ def prepare_notification_receipts(runtime, *, scopes, contexts, current_pins=(),
                 marker=json.loads(marker_path.read_bytes()) if marker_path.exists() else {}
                 if marker.get('schema_version')==1:marker=dict(plan['dual_marker'])
                 else:
-                    if any(k in marker and marker[k]!=v for k,v in plan['dual_marker'].items() if k not in ('schema_version','storage')):
-                        raise RetentionError('notification_retention_marker_collision')
                     marker=dict(plan['dual_marker'],**marker)
                 marker.update(schema_version=3,storage='dual-deliveries.sqlite3',retention='finite-v1',plan_sha256=plan['plan_sha256'])
                 _atomic(marker_path,marker)

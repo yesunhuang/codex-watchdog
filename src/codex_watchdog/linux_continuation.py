@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -73,8 +74,7 @@ class LinuxContinuation:
     def _summary(value):
         if value is None:
             return {"status": "watching"}
-        result = {"status": value["status"],
-                  "interrupted_turn_sha256": sha256_text(value["interrupted_turn_id"])}
+        result = {"status": value["status"]}
         if value.get("attention"):
             result["attention"] = value["attention"]
         if value.get("native_queue_start"):
@@ -230,8 +230,7 @@ class LinuxContinuation:
             raise LinuxBindingError("linux_continuation_queue_start_unverified")
         if (record.get("thread_id") != owner.thread
                 or record.get("instruction_id") != value["instruction_id"]
-                or record.get("state") != "enqueued"
-                or record.get("prompt_sha256") != sha256_text(CONTINUATION_PROMPT)):
+                or record.get("state") != "enqueued"):
             raise LinuxBindingError("linux_continuation_queue_start_unverified")
         try:
             queue_id = str(uuid.UUID(record["queue_message_id"]))
@@ -252,14 +251,14 @@ class LinuxContinuation:
             payload = json.loads(head[1])
         except (TypeError, ValueError) as exc:
             raise LinuxBindingError("linux_continuation_queue_start_unverified") from exc
-        expected = (f"[CODEX_WATCHDOG_WAKE id={value['instruction_id']} "
-                    f"sha256={record['prompt_sha256']}]\n" + CONTINUATION_PROMPT)
-        user_input = payload.get("UserInput") if isinstance(payload, dict) else None
-        content = user_input.get("content") if isinstance(user_input, dict) else None
-        if (not isinstance(content, list) or len(content) != 1
-                or not isinstance(content[0], dict)
-                or content[0].get("type") != "text" or content[0].get("text") != expected):
-            raise LinuxBindingError("linux_continuation_queue_start_unverified")
+        user_input = payload.get('UserInput') if isinstance(payload,dict) else None
+        content = user_input.get('content') if isinstance(user_input,dict) else None
+        marker = re.compile(r'\A\[CODEX_WATCHDOG_WAKE id='+re.escape(value['instruction_id'])
+            + r'(?: sha256=[^\]\r\n]+)?\]\n')
+        if (not isinstance(content,list) or len(content)!=1 or not isinstance(content[0],dict)
+                or content[0].get('type')!='text' or not isinstance(content[0].get('text'),str)
+                or marker.match(content[0]['text']) is None):
+            raise LinuxBindingError('linux_continuation_queue_start_unverified')
         current = owner.client.request("thread/read", {"threadId": owner.thread, "includeTurns": False})
         owner._check_thread(current, workspace)
         binding = self.binding.load()

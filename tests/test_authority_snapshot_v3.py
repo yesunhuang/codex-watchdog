@@ -46,12 +46,8 @@ def test_lossless_roundtrip_and_existing_destination_idempotence(tmp_path, versi
     assert loaded["current_boundaries"] == value["current_boundaries"]
     rows, flat_digest = migration.read_snapshot(path)
     assert rows == loaded["records"]
-    if version == 2:
-        old = json.dumps(dict(schema_version=2, namespaces=loaded["namespaces"], rows=rows),
-                         sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        assert flat_digest == hashlib.sha256(old.encode()).hexdigest()
-    else:
-        assert flat_digest == digest
+    assert flat_digest is None and digest is None
+
 
 
 @pytest.mark.parametrize("field,change", [
@@ -61,12 +57,14 @@ def test_lossless_roundtrip_and_existing_destination_idempotence(tmp_path, versi
     ("current_boundaries", lambda row: row.update(checked_at=601)),
     ("current_boundaries", lambda row: row.update(floor=1)),
 ])
-def test_every_retention_field_changes_logical_digest(tmp_path, field, change):
+def test_every_retention_field_survives_without_a_logical_digest(tmp_path, field, change):
     original = snapshot()
     changed = deepcopy(original)
     change(changed[field][0])
-    assert migration.snapshot_digest(changed) != migration.snapshot_digest(original)
-    migration.write_authority_snapshot(tmp_path/"changed.sqlite3", changed)
+    assert migration.snapshot_digest(changed) is None
+    target = tmp_path/"changed.sqlite3"
+    migration.write_authority_snapshot(target, changed)
+    assert migration.read_authority_snapshot(target)[field] == changed[field]
 
 
 @pytest.mark.parametrize("mutate", [
@@ -108,7 +106,7 @@ def test_wal_snapshot_includes_retention_and_pin_changes(tmp_path):
     with sqlite3.connect(path) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("PRAGMA wal_autocheckpoint=0")
-        before = migration.snapshot_digest(migration.read_authority_snapshot(path))
+        before = migration.read_authority_snapshot(path)
         writer.execute("UPDATE recent_records SET protected=0")
         writer.execute("UPDATE current_boundaries SET checked_at=800")
         writer.commit()
@@ -116,7 +114,7 @@ def test_wal_snapshot_includes_retention_and_pin_changes(tmp_path):
         value = migration.read_authority_snapshot(path)
         assert value["recent_records"][0]["protected"] == 0
         assert all(row["checked_at"] == 800 for row in value["current_boundaries"])
-        assert migration.snapshot_digest(value) != before
+        assert value != before and migration.snapshot_digest(value) is None
         assert path.read_bytes() == main_bytes
 
 

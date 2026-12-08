@@ -7,6 +7,7 @@ Unknown entries stay in place. Ordinary observation never enumerates this tree.
 """
 from contextlib import closing
 import json
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -77,7 +78,7 @@ def _database_copy(path):
             if tuple(row[1] for row in fields) != names:
                 return False
         rows = db.execute("SELECT id,source_sha256,source_present,activated,marker_value FROM metadata LIMIT 2").fetchall()
-        if (len(rows) != 1 or rows[0][0] != 1 or not _digest(rows[0][1])
+        if (len(rows) != 1 or rows[0][0] != 1
                 or rows[0][2] not in (0, 1) or rows[0][3] not in (0, 1)
                 or not isinstance(rows[0][4], str)):
             return False
@@ -107,7 +108,7 @@ def _retire_source_evidence(runtime, *, expected_root):
         for directory in root.iterdir():
             try:
                 _safe(directory)
-                if not _digest(directory.name) or not directory.is_dir():
+                if (not _digest(directory.name) and re.fullmatch(r"source-[0-9]+",directory.name) is None) or not directory.is_dir():
                     raise ValueError("notification_copy_namespace_unknown")
                 for path in directory.iterdir():
                     try:

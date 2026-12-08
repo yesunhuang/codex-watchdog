@@ -158,7 +158,7 @@ def run_control(request):
                 receipt = store._once_locked(
                     token, "relay" if ticket is None else "relay-ticket",
                     request["instruction_id"] if ticket is None else ticket,
-                    sha(request["prompt"] if ticket is None else request["instruction_id"] + "\0" + request["prompt"]),
+                    request["instruction_id"],
                     lambda: dispatch_wake(request, thread),
                 )
             finally:
@@ -394,7 +394,7 @@ def _notify_effect(event, notifier, attempt, token, prepare, finish, fingerprint
         error = exc
         result = dict(status="uncertain", terminal=True, reason="notification_sender_ended",
                       event_fingerprint=fingerprint, duplicate=False,
-                      error_sha256=hashlib.sha256(type(exc).__name__.encode()).hexdigest())
+                      error_type=type(exc).__name__)
     intent = attempt.terminal(intent, result, ())
     mappings = []
     # A provider's mapping read failure must not hide the healthy providers'
@@ -403,12 +403,12 @@ def _notify_effect(event, notifier, attempt, token, prepare, finish, fingerprint
         try:
             mappings.extend(store.notification_mappings(fingerprint))
         except Exception as exc:
-            result["mapping_error_sha256"] = hashlib.sha256(type(exc).__name__.encode()).hexdigest()
+            result["mapping_error_type"] = type(exc).__name__
     intent = attempt.terminal(intent, result, mappings)
     try:
         finish(fingerprint, prepared["operation_id"], result, mappings)
     except Exception as exc:
-        result["receipt_commit_error_sha256"] = hashlib.sha256(type(exc).__name__.encode()).hexdigest()
+        result["receipt_commit_error_type"] = type(exc).__name__
     else:
         attempt.finalized(intent)
     if error is not None and not isinstance(error, Exception):

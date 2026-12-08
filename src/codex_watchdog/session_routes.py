@@ -208,9 +208,9 @@ class SessionRoutes:
     def _validate_command(self, entry):
         self._schema(entry, "route_command_schema_invalid")
         self._typed_target(entry)
-        if (not isinstance(entry.get("text_hash"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", entry["text_hash"]) is None
-                or not valid_slack_user_id(entry.get("user_id"))
+        # Historical text_hash is inert metadata; exact sender/target/address
+        # fields, rather than message content attestation, define the receipt.
+        if (not valid_slack_user_id(entry.get("user_id"))
                 or not valid_slack_channel_id(entry.get("channel_id"))
                 or not _valid_slack_ts(entry.get("parent_ts"))
                 or not _valid_slack_ts(entry.get("command_ts"))
@@ -326,7 +326,6 @@ class SessionRoutes:
                 raise ValueError("route_source_thread_id_invalid")
 
             route_key = self._route_key(canonical_tid)
-            text_hash = sha256_text(text)
             # Bot controls/replies use the common ordinary receipt lane. An
             # identity already used there cannot be reinterpreted as a route.
             from .session_acl import SessionACL
@@ -342,8 +341,7 @@ class SessionRoutes:
             if existing_cmd is not None:
                 self._validate_command(existing_cmd)
                 if (
-                    existing_cmd.get("text_hash") != text_hash
-                    or existing_cmd.get("user_id") != user_id
+                    existing_cmd.get("user_id") != user_id
                     or existing_cmd.get("channel_id") != channel_id
                     or existing_cmd.get("parent_ts") != parent_ts
                     or existing_cmd.get("thread_id") != canonical_tid
@@ -351,10 +349,6 @@ class SessionRoutes:
                     or existing_cmd.get("command_ts") != command_ts
                 ):
                     raise ValueError("route_command_collision")
-            message_fingerprint = sha256_text(json.dumps(dict(
-                channel=channel_id, parent=parent_ts, timestamp=command_ts, user=user_id,
-                text_hash=text_hash, target=target.to_dict(), destination=destination),
-                sort_keys=True, separators=(",", ":")))
             physical = db.execute(
                 "SELECT 1 FROM records WHERE namespace=? AND kind='route_messages' AND key=?",
                 (journal.namespace, message_digest)).fetchone()
@@ -362,21 +356,19 @@ class SessionRoutes:
                 receipt = journal.get(db, "route_messages", message_digest)
                 if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
                         or receipt["schema_version"] != 1
-                        or receipt.get("payload_sha256") != message_fingerprint
                         or not isinstance(receipt.get("command_key"), str)):
                     raise ValueError("route_message_collision")
                 original = self._command_record(db, receipt["command_key"])
                 self._validate_command(original)
                 if (original.get("channel_id") != channel_id or original.get("command_ts") != command_ts
-                        or original.get("parent_ts") != parent_ts or original.get("text_hash") != text_hash
+                        or original.get("parent_ts") != parent_ts
                         or original.get("user_id") != user_id or original.get("thread_id") != canonical_tid
                         or original.get("destination") != destination):
                     raise ValueError("route_message_collision")
                 if receipt["command_key"] != command_key:
                     return {"status": "duplicate", "thread_id": canonical_tid,
                             "destination": original["destination"], "ack_pending": False}
-            message_receipt = dict(schema_version=1, command_key=command_key,
-                                   payload_sha256=message_fingerprint)
+            message_receipt = dict(schema_version=1, command_key=command_key)
 
             if existing_cmd is not None:
                 ack_claimed = existing_cmd.get("ack_claimed")
@@ -399,7 +391,6 @@ class SessionRoutes:
                 if Decimal(command_ts) <= Decimal(last_ts):
                     stale_entry = {
                         "schema_version": _SCHEMA_VERSION,
-                        "text_hash": text_hash,
                         "user_id": user_id,
                         "channel_id": channel_id,
                         "parent_ts": parent_ts,
@@ -442,7 +433,6 @@ class SessionRoutes:
             # Persist command receipt (no raw text)
             cmd_entry = {
                 "schema_version": _SCHEMA_VERSION,
-                "text_hash": text_hash,
                 "user_id": user_id,
                 "channel_id": channel_id,
                 "parent_ts": parent_ts,

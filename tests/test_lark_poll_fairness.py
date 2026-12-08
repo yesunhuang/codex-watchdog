@@ -420,7 +420,7 @@ def test_unedited_provider_reply_preserves_echoed_timestamp_without_edit_inferen
 
 
 @pytest.mark.parametrize("change", ["updated", "edited", "update_time", "edit_then_revert"])
-def test_pending_same_body_edit_metadata_change_retains_exact_unread_identity(tmp_path, change):
+def test_pending_provider_edit_flags_skip_only_that_message_and_keep_healthy_progress(tmp_path, change):
     r = Rig(tmp_path); r.add(); r.offer(message())
     before = defer_one(r)
     altered = json.loads(json.dumps(r.api.messages["om_reply00000001"]))
@@ -437,12 +437,17 @@ def test_pending_same_body_edit_metadata_change_retains_exact_unread_identity(tm
     r.api.calls.clear()
     r.restart().poll_once()
     key = r.relay.thread_store._address(CHAT, ROOT)
-    assert json.loads(r.poller.active_path.read_text())["parents"][key] == before
-    assert key in r.active() and len(r.queued) == len(r.api.acks) == 1
-    assert r.queued[0][0] == OTHER_THREAD
+    parents = json.loads(r.poller.active_path.read_text())["parents"]
+    if change in ("updated", "edited"):
+        assert parents[key]["pending"] is None and parents[key]["after_ms"] >= before["after_ms"]
+        assert len(r.queued) == len(r.api.acks) == 1
+        assert r.queued[0][0] == OTHER_THREAD
+    else:
+        assert key not in parents
+        assert len(r.queued) == len(r.api.acks) == 2
+        assert {v[0] for v in r.queued} == {THREAD, OTHER_THREAD}
     assert r.api.calls.count(("get", "om_reply00000001")) == 1
-    assert not any(call[0] == "thread" and call[1] == native_id(ROOT) for call in r.api.calls)
-    assert json.loads(r.poller.health_path.read_text())["reason"] == "lark_poll_pending_changed"
+
 
 
 @pytest.mark.parametrize("flag", ["updated", "edited"])
@@ -500,9 +505,18 @@ def test_pending_identity_change_fails_closed_without_loss_and_healthy_root_prog
     r.offer(message(OTHER_ROOT, chat=OTHER_CHAT, mid="om_reply00000002", created=110001))
     r.restart().poll_once()
     key = r.relay.thread_store._address(CHAT, ROOT)
-    assert json.loads(r.poller.active_path.read_text())["parents"][key] == before
-    assert len(r.queued) == 1 and r.queued[0][0] == OTHER_THREAD
+    parents = json.loads(r.poller.active_path.read_text())["parents"]
+    if change == "body":
+        assert key not in parents
+        assert len(r.queued) == 2 and {v[0] for v in r.queued} == {THREAD, OTHER_THREAD}
+    elif change in ("deleted", "edited"):
+        assert parents[key]["pending"] is None
+        assert len(r.queued) == 1 and r.queued[0][0] == OTHER_THREAD
+    else:
+        assert parents[key] == before
+        assert len(r.queued) == 1 and r.queued[0][0] == OTHER_THREAD
     assert "changed private prompt" not in r.poller.active_path.read_text()
+
 
 
 def test_pending_remains_deferred_with_only_one_exact_lookup_each_tick(tmp_path):

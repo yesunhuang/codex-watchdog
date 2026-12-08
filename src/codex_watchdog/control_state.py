@@ -806,10 +806,8 @@ class ControlStore:
         path = self.effect_path(kind, event_id)
         if path.exists():
             receipt = control_read_json(path)
-            if receipt.get("fingerprint") != fingerprint:
-                raise ControlError("control_effect_id_collision")
             return dict(receipt, duplicate=True)
-        receipt = dict(schema_version=1, state="uncertain", fingerprint=fingerprint,
+        receipt = dict(schema_version=1, state="uncertain",
                        epoch=token["epoch"], instance=token["instance"])
         control_atomic_json(path, receipt)
         result = action()

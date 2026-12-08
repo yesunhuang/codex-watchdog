@@ -9,6 +9,13 @@ from codex_watchdog.agent_dispatch import AgentUnavailable
 from test_agy_headless import backend
 
 
+def test_interactive_return_keeps_original_uuid_and_native_preferences(backend,monkeypatch):
+    monkeypatch.setattr(backend.native,'session_policy',lambda:pytest.fail('native permission overlay consulted'))
+    monkeypatch.setattr(backend.native,'extra_cli_args',lambda:pytest.fail('stored model/effort overrode native peer'))
+    assert handoff.interactive_argv(backend)==[
+        backend.binding['executable'],'--conversation',backend.target.thread_id]
+
+
 @pytest.mark.parametrize('probe', ['absent', 'live', 'denied'])
 def test_posix_missing_birth_metadata_requires_positive_absence(monkeypatch, probe):
     from codex_watchdog.native_inflight import NativeInflightError

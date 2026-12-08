@@ -1,5 +1,4 @@
 """Native D572 record shape with synthetic non-sensitive contents only."""
-import hashlib
 import json
 
 import pytest
@@ -25,8 +24,7 @@ def span():
 
 def parse(span, raw=None, **updates):
     rows, stop = span
-    kwargs = dict(conversation_id=SID, model=MODEL, first_step_index=0,
-        user_content_sha256=hashlib.sha256(rows[0]['content'].encode()).hexdigest())
+    kwargs = dict(conversation_id=SID, model=MODEL, first_step_index=0)
     kwargs.update(updates)
     raw = b''.join(json.dumps(item).encode() + b'\n' for item in rows) if raw is None else raw
     return correlate_span(raw, stop, **kwargs)
@@ -69,9 +67,9 @@ def test_bounded_malformed_spans_are_refused(span, raw):
         parse(span, raw)
 
 
-def test_extra_turn_and_different_user_digest_are_refused(span):
-    with pytest.raises(NativeSpanRefused, match='different_user'):
-        parse(span, user_content_sha256='0'*64)
+def test_legacy_user_digest_is_inert_but_extra_turn_is_refused(span):
+    result = parse(span, user_content_sha256='0'*64)
+    assert result['conversation_id'] == SID and result['response'] == 'TEST_OK\n'
     span[0].append(dict(span[0][0], step_index=2))
     with pytest.raises(NativeSpanRefused, match='two_record_span'):
         parse(span)

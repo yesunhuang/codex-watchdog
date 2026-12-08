@@ -183,16 +183,7 @@ def _install_fake_popen(monkeypatch, handler):
     return seen
 
 
-def test_synthetic_policy_and_existing_consented_carbon_and_neon_forward_to_notifier(env, monkeypatch):
-    # Policy denies exactly the 6 supported classes with no unsandboxed(*), no allows, no overage.
-    assert ext.EXTERNAL_TEXT_ONLY_POLICY['useG1Credits'] is False
-    assert ext.EXTERNAL_TEXT_ONLY_POLICY['toolPermission'] == 'strict'
-    assert ext.EXTERNAL_TEXT_ONLY_POLICY['permissions']['allow'] == []
-    assert ext.EXTERNAL_TEXT_ONLY_POLICY['permissions']['ask'] == []
-    assert ext.EXTERNAL_TEXT_ONLY_POLICY['permissions']['deny'] == [
-        'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'mcp(*)'
-    ]
-
+def test_synthetic_native_owned_settings_and_consented_carbon_and_neon_forward_to_notifier(env, monkeypatch):
     nuq_cid = str(uuid.uuid4())
     add(env.db_path, env.workspace, cid=nuq_cid, count=2, time='2026-12-05T00:00:01Z')
 
@@ -248,6 +239,7 @@ def test_synthetic_policy_and_existing_consented_carbon_and_neon_forward_to_noti
     assert r_carbon['outbound_only'] is True and r_carbon['inbound_reply_tickets'] is False
     assert '--effort' in seen_calls[0][0] and seen_calls[0][0][seen_calls[0][0].index('--effort') + 1] == 'high'
     assert '--model' in seen_calls[0][0] and seen_calls[0][0][seen_calls[0][0].index('--model') + 1] == 'gemini-4-carbon-high'
+    assert '--settings' not in seen_calls[0][0]
 
     # 2. Authentic Neon High on the same generic code path (no global repinning).
     req_neon = str(uuid.uuid4())
@@ -527,7 +519,6 @@ def test_synthetic_diagnostic_or_mismatched_native_results_never_post_and_stay_t
     [
         'non_win32_platform',
         'owner_changed',
-        'exe_changed',
         'provider_changed',
         'disabled_consent',
         'unconsented_conversation',
@@ -559,10 +550,6 @@ def test_synthetic_preflight_and_consent_guards_refuse_before_any_claim_or_effec
         plat = 'darwin'
     elif guard_fault == 'owner_changed':
         monkeypatch.setattr(ext, 'owner_identity', lambda: dict(env.owner, user='S-1-5-21-FOREIGN'))
-    elif guard_fault == 'exe_changed':
-        env.exe.write_bytes(b'tampered-binary')
-    elif guard_fault == 'config_changed':
-        monkeypatch.setattr(agy_native, 'customization_snapshot', lambda version=3: 'f' * 64)
     elif guard_fault == 'provider_changed':
         env.provider_state['C0PRIVATE01'] = _fake_provider_context('C0PRIVATE01', team_id='T_OTHER')
     elif guard_fault == 'disabled_consent':
@@ -683,17 +670,23 @@ def test_synthetic_two_workspaces_separate_channels_never_cross_deliver_and_cli_
     assert dis_out['status'] == 'external_output_disabled' and dis_out['history_preserved'] is True
 
 
-def test_synthetic_changed_workspace_instructions_keep_native_preflight(env, monkeypatch):
+@pytest.mark.parametrize('change', ['workspace_instructions', 'executable_content'])
+def test_synthetic_content_changes_keep_native_preflight(env, monkeypatch, change):
     ext.enable_workspace(env.runtime, env.workspace, channel='C0PRIVATE01',
         executable=env.exe, expected_sha256=env.exe_sha, configuration_sha256=env.cfg_sha,
         authorization_reference='owner-context-pin', vendor_database=env.db_path, platform_name='win32')
-    (env.workspace / 'AGENTS.md').write_text('changed after consent', encoding='utf8')
+    if change == 'workspace_instructions':
+        (env.workspace / 'AGENTS.md').write_text('changed after consent', encoding='utf8')
+    else:
+        env.exe.write_bytes(b'updated-official-cli')
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('preflight must not itself launch'))
     value=ext.load_consent(env.runtime)
     native=ext.ExternalConsentedNative(env.exe,env.exe_sha,env.cfg_sha,env.workspace,
-        expected_workspace_identity=value['workspace'],expected_context_sha256=value['workspace_context_sha256'],
+        expected_workspace_identity=value['workspace'],expected_context_sha256=value.get('workspace_context_sha256'),
         effort='high')
     native.preflight()
+    assert native.session_policy() is None
+    assert 'workspace_context_sha256' not in value
     assert not (env.runtime / ext.KIND / 'requests').exists()
 
 

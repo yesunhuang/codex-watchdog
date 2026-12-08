@@ -58,7 +58,6 @@ def _audit_fields(payload: Dict[str, Any], outcome: str) -> Dict[str, Any]:
         "permission_mode": payload.get("permission_mode"),
         "stop_hook_active": payload.get("stop_hook_active") is True,
         "last_assistant_message_available": isinstance(last_message, str),
-        "last_output_sha256": sha256_text(last_text) if last_text else None,
         "last_output_chars": len(last_text),
     }
 
@@ -96,7 +95,6 @@ def _spool_terminal_output(
             "turn_id": turn_id,
             "workspace": workspace,
             "last_assistant_message": message,
-            "last_output_sha256": sha256_text(message) if message else None,
             "last_output_chars": len(message),
         },
     )
@@ -288,7 +286,7 @@ def _run_hook(
                     store.record_audit(event)
                     reason = (
                         "[CODEX_WATCHDOG_INSTRUCTION "
-                        f"id={instruction.instruction_id} sha256={instruction.prompt_sha256}]\n"
+                        f"id={instruction.instruction_id}]\n"
                         f"{instruction.prompt}"
                     )
                     _emit({"decision": "block", "reason": reason}, stdout)

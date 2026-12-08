@@ -115,31 +115,26 @@ def begin_span(file, payload, previous):
             return None
     file.stable()
     return dict(file_identity=file.identity, offset=offset, last_user_index=index,
-        user_content_sha256=sha(user['content'].encode('utf8')),
-        prompt_sha256=sha(prompt.encode('utf8')), source_born=born, pending=True)
+        source_born=born, pending=True)
 
 
 def finish_span(file, payload, pending, *, now=None):
     now = time.time() if now is None else now
     require(pending.get('pending') is True, 'missing_live_preinvocation')
     require(file.identity == pending.get('file_identity'), 'native_file_generation_changed')
-    require(sha(payload['lastUserInput'].encode('utf8')) == pending.get('prompt_sha256'),
-            'stop_user_input_changed')
     offset = pending['offset']
     data = file.read(offset, file.size - offset)
     span = correlate_span(data, payload, conversation_id=payload['conversationId'],
-        model=payload['modelName'], first_step_index=pending['last_user_index'],
-        user_content_sha256=pending['user_content_sha256'])
+        model=payload['modelName'], first_step_index=pending['last_user_index'])
     file.stable()
     require(0 <= now - pending['source_born'] <= 72 * 3600, 'native_source_expired_or_future')
     # This is a WatchDog logical span fingerprint, never a Google turn/event ID.
-    effect = sha((payload['conversationId'] + '\n' + span['span_sha256']).encode())
+    effect = payload['conversationId'] + ':' + str(span['user_step_index']) + ':' + str(span['response_step_index'])
     completion = dict(schema_version=1, agent_kind='google_antigravity_vscode',
         correlation_kind='authenticated_callback_transcript_span',
         conversation_id=payload['conversationId'], effect_fingerprint=effect,
         source_born=pending['source_born'], observed_at=now,
-        response=span['response'], response_sha256=span['response_sha256'],
-        response_bytes=span['response_bytes'], span_sha256=span['span_sha256'],
+        response=span['response'], response_bytes=span['response_bytes'],
         native_turn_id=None, native_event_id=None, executable_reply_ticket=False,
         native_control=False, native_writer_exclusive=False)
     return dict(pending, offset=file.size, pending=False), completion

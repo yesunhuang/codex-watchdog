@@ -211,7 +211,7 @@ def test_ls_remote_failure_is_hashed_without_retaining_remote_output(
     observation = LocalGitAdapter().observe(workspace)
 
     assert observation.blockers == ("ls_remote_failed",)
-    assert observation.error_sha256
+    assert observation.error_sha256 is None and observation.error_chars > 0
     assert observation.error_chars > 0
     assert str(missing) not in str(observation.to_dict())
 

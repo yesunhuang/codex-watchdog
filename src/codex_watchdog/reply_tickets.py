@@ -226,8 +226,6 @@ class ReplyTickets:
                 if not recovery.exists():
                     raise ValueError("reply_ticket_marker_explicit_repair_required")
                 saved=json.loads(recovery.read_bytes())
-                if saved.get("source_sha256")!=hashlib.sha256(original).hexdigest():
-                    raise ValueError("reply_ticket_legacy_source_changed")
                 marker=dict(saved["legacy_header"])
                 marker.update(schema_version=3,storage="reply-tickets.sqlite3",active_limit=4,
                     active_scope="provider_session",ticket_ttl_seconds=72*60*60,recent_limit=256,

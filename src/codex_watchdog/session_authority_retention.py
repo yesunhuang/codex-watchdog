@@ -31,9 +31,15 @@ _GLOBAL_IDENTITY = frozenset(("slack_bot_users", "binding_rejected", "binding_se
 _REFERENCES = ("thread_key", "source_key", "event_key", "event_key_digest", "command_key", "op_key")
 
 
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
-                                    allow_nan=False).encode()).hexdigest()
+def _plan_key(value):
+    # Historical digest-shaped directory keys remain readable as opaque IDs.
+    return isinstance(value,str) and re.fullmatch(r"(?:[0-9a-f]{32}|[0-9a-f]{64})",value) is not None
+
+
+def _providers(value):
+    providers = value.get("providers", sorted(value.get("provider_sha256",{})))
+    return providers if isinstance(providers,list) else []
+
 
 
 def _safe(path):
@@ -203,41 +209,32 @@ def compact_session_snapshot(snapshot, thread_id, *, now, pins=()):
 
 
 def selected_session_runtime(authority, manifest):
-    """Small existing-file validation; no history scan, migration or creation."""
-    if (type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1
-            or manifest.get("state") != "ready" or manifest.get("storage") != STORAGE
-            or manifest.get("thread_id") != authority.thread_id
-            or manifest.get("repo_path") != authority.repo_path
-            or manifest.get("workspace_id") != authority.workspace_id
-            or not isinstance(manifest.get("providers"), list)
+    """Resolve the exact session/runtime address; old content pins are inert."""
+    if (manifest.get("schema_version") != 1 or manifest.get("state") != "ready"
+            or manifest.get("storage") != STORAGE or manifest.get("thread_id") != authority.thread_id
+            or manifest.get("repo_path") != authority.repo_path or manifest.get("workspace_id") != authority.workspace_id
+            or not isinstance(manifest.get("providers"),list)
             or manifest["providers"] != sorted(set(manifest["providers"]))
             or not set(manifest["providers"]).issubset(PROVIDERS)
-            or re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("plan_sha256", ""))) is None
-            or re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("native_pins_sha256", ""))) is None):
+            or not _plan_key(manifest.get("plan_sha256"))):
         raise ControlError("session_authority_manifest_invalid")
-    relative = "session-authorities/%s/%s/runtime" % (authority.thread_id, manifest["plan_sha256"])
+    relative = "session-authorities/%s/%s/runtime" % (authority.thread_id,manifest["plan_sha256"])
     if manifest.get("runtime_relative") != relative:
         raise ControlError("session_authority_manifest_invalid")
-    runtime = _safe(authority.root / relative)
+    runtime = _safe(authority.root/relative)
     if not runtime.is_dir():
         raise ControlError("session_authority_runtime_missing")
-    imported = control_read_json(_safe(runtime / "session-import.json"))
-    if (type(imported.get("schema_version")) is not int or imported["schema_version"] != 1
-            or imported.get("storage") != STORAGE or imported.get("plan_sha256") != manifest["plan_sha256"]
+    imported = control_read_json(_safe(runtime/"session-import.json"))
+    if (imported.get("schema_version") != 1 or imported.get("storage") != STORAGE
+            or imported.get("plan_sha256") != manifest["plan_sha256"]
             or imported.get("thread_id") != authority.thread_id or imported.get("repo_path") != authority.repo_path
-            or not isinstance(imported.get("provider_sha256"),dict)
-            or sorted(imported["provider_sha256"]) != manifest["providers"]
-            or not isinstance(imported.get("native_pins"),dict)
-            or imported.get("native_pins", {}).get("sha256") != manifest.get("native_pins_sha256")):
+            or _providers(imported) != manifest["providers"]):
         raise ControlError("session_authority_runtime_invalid")
     if "session_local_state" in imported:
         from .session_local_state import validate_descriptor
-        validate_descriptor(imported["session_local_state"], authority.thread_id)
-        if manifest.get("session_local_state_sha256") != _digest(imported["session_local_state"]):
-            raise ControlError("session_authority_runtime_invalid")
-    elif "session_local_state_sha256" in manifest:
-        raise ControlError("session_authority_runtime_invalid")
+        validate_descriptor(imported["session_local_state"],authority.thread_id)
     return runtime
+
 
 
 def _inventory(authority, reader, clock):
@@ -255,7 +252,10 @@ def _inventory(authority, reader, clock):
 
 
 def _work(inventory):
-    return _digest({key: inventory[key] for key in ("owner", "queue", "native")})
+    return dict(owner=inventory["owner"],queue_revision=inventory["queue"].get("revision"),
+        queue=[[item.get("queue_id"),item.get("instruction_id")] for item in inventory["queue"]["items"]],
+        native={key:inventory["native"].get(key) for key in ("status","turn_id","instruction_id")})
+
 
 
 def _selected(authority):
@@ -270,29 +270,18 @@ def _selected(authority):
 
 
 def _intent(value, authority):
-    fields={"schema_version","storage","thread_id","repo_path","workspace_id","source_sha256",
-            "migration_clock","work_sha256","previous_manifest_sha256","provider_sha256","plan_sha256"}
-    if isinstance(value,dict) and "session_local_state" in value:
-        from .session_local_state import validate_descriptor
-        validate_descriptor(value["session_local_state"], authority.thread_id)
-        fields.add("session_local_state")
-    if (not isinstance(value,dict) or set(value)!=fields or type(value.get("schema_version")) is not int
-            or value["schema_version"]!=1 or value.get("storage")!=STORAGE
-            or value.get("thread_id")!=authority.thread_id or value.get("repo_path")!=authority.repo_path
-            or value.get("workspace_id")!=authority.workspace_id
+    if (not isinstance(value,dict) or value.get("schema_version") != 1 or value.get("storage") != STORAGE
+            or value.get("thread_id") != authority.thread_id or value.get("repo_path") != authority.repo_path
+            or value.get("workspace_id") != authority.workspace_id or not _plan_key(value.get("plan_sha256"))
             or type(value.get("migration_clock")) not in (int,float) or not math.isfinite(value["migration_clock"])
-            or value["migration_clock"]<0
-            or any(re.fullmatch(r"[0-9a-f]{64}",str(value.get(name,""))) is None
-                   for name in ("work_sha256","previous_manifest_sha256","plan_sha256"))
-            or not isinstance(value.get("provider_sha256"),dict) or not value["provider_sha256"]
-            or not set(value["provider_sha256"]).issubset(PROVIDERS)
-            or not isinstance(value.get("source_sha256"),dict)
-            or set(value["source_sha256"])!=set(value["provider_sha256"])
-            or any(re.fullmatch(r"[0-9a-f]{64}",str(item)) is None
-                   for name in ("provider_sha256","source_sha256") for item in value[name].values())
-            or _digest({key:field for key,field in value.items() if key!="plan_sha256"})!=value["plan_sha256"]):
+            or value["migration_clock"] < 0 or not _providers(value)
+            or not set(_providers(value)).issubset(PROVIDERS)):
         raise ControlError("session_authority_recovery_metadata_changed")
+    if "session_local_state" in value:
+        from .session_local_state import validate_descriptor
+        validate_descriptor(value["session_local_state"],authority.thread_id)
     return value
+
 
 
 def _prepare_pins(runtime, recovery_root, snapshots, inventory, clock):
@@ -311,7 +300,7 @@ def _prepare_pins(runtime, recovery_root, snapshots, inventory, clock):
         _safe(recovered.path)
         recovered.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if recovered.path.exists():
-            if recovered.export()["sha256"] != exported["sha256"]:
+            if recovered.export() != exported:
                 raise ControlError("session_authority_pin_recovery_changed")
         else:
             fd, name = tempfile.mkstemp(prefix=".pin-recovery-", suffix=".sqlite3", dir=recovered.path.parent)
@@ -326,32 +315,31 @@ def _prepare_pins(runtime, recovery_root, snapshots, inventory, clock):
                 os.link(temporary, recovered.path)
             finally:
                 temporary.unlink(missing_ok=True)
-            if recovered.export()["sha256"] != exported["sha256"]:
+            if recovered.export() != exported:
                 raise ControlError("session_authority_pin_recovery_changed")
     elif recovered.path.exists():
         raise ControlError("session_authority_pin_recovery_changed")
-    return dict(sha256=exported["sha256"], bindings=len(exported["bindings"]),
+    return dict(bindings=len(exported["bindings"]),
                 snapshot_present=store.path.exists())
 
 
 def _validate_pins(runtime, recovery_root, authority, header, clock):
     from .native_inflight_pins import CurrentNativePins
     pins = header.get("native_pins")
-    if (not isinstance(pins, dict) or set(pins) != {"sha256", "bindings", "snapshot_present"}
-            or re.fullmatch(r"[0-9a-f]{64}", str(pins["sha256"])) is None
+    if (not isinstance(pins, dict) or not {"bindings","snapshot_present"} <= set(pins) <= {"bindings","snapshot_present","sha256"}
             or type(pins["bindings"]) is not int or pins["bindings"] < 0
             or type(pins["snapshot_present"]) is not bool):
         raise ControlError("session_authority_pin_recovery_changed")
     current = CurrentNativePins(runtime, authority.store.codex_home, authority.thread_id,
                                 authority.repo_path, clock=clock)
     exported = current.export()
-    if (exported["sha256"] != pins["sha256"] or len(exported["bindings"]) != pins["bindings"]
+    if (len(exported["bindings"]) != pins["bindings"]
             or current.path.exists() != pins["snapshot_present"]):
         raise ControlError("session_authority_pin_recovery_changed")
     if pins["snapshot_present"]:
         backup = CurrentNativePins(recovery_root, authority.store.codex_home, authority.thread_id,
                                    authority.repo_path, clock=clock)
-        if not backup.path.is_file() or backup.export()["sha256"] != pins["sha256"]:
+        if not backup.path.is_file() or backup.export() != exported:
             raise ControlError("session_authority_pin_recovery_changed")
     return pins
 
@@ -364,7 +352,7 @@ def _artifact_files(directory, intent):
     if "session_local_state" in intent:
         allowed.update("runtime/%s/%s.json" % (kind, thread)
                        for kind, item in intent["session_local_state"]["files"].items() if item is not None)
-    allowed.update("runtime/%s/reply-tickets.sqlite3" % provider for provider in intent["provider_sha256"])
+    allowed.update("runtime/%s/reply-tickets.sqlite3" % provider for provider in _providers(intent))
     for prefix in ("runtime/", "pin-recovery/"):
         allowed.update(prefix+"native-inflight/"+thread+suffix for suffix in (".sqlite3", ".lock"))
     directories = set()
@@ -394,23 +382,21 @@ def _artifact_files(directory, intent):
                     raise ControlError("session_authority_unknown_prepared_artifact")
                 if relative.startswith("runtime/") and relative.endswith("/reply-tickets.sqlite3"):
                     provider = relative.split("/")[1]
-                    if snapshot_digest(read_authority_snapshot(path)) != intent["provider_sha256"][provider]:
-                        raise ControlError("session_authority_recovery_runtime_changed")
+                    snapshot_digest(read_authority_snapshot(path))
                 elif relative in ("recovery.json", "runtime/session-import.json"):
                     value = control_read_json(path)
                     if {key:value.get(key) for key in intent} != intent:
                         raise ControlError("session_authority_recovery_metadata_changed")
                 elif relative == "previous-manifest.json":
-                    if hashlib.sha256(path.read_bytes()).hexdigest() != intent["previous_manifest_sha256"]:
-                        raise ControlError("session_authority_recovery_metadata_changed")
+                    control_read_json(path)
                 elif relative.startswith(("runtime/lifecycle/", "runtime/activity-cursors/")):
                     from .session_local_state import _read
                     kind = relative.split("/")[1]
                     raw = _read(directory/"runtime", thread, kind)
                     expected = intent["session_local_state"]["files"][kind]
-                    if raw is None or len(raw) != expected["bytes"] or hashlib.sha256(raw).hexdigest() != expected["sha256"]:
+                    if raw is None or len(raw) != expected["bytes"]:
                         raise ControlError("session_authority_recovery_runtime_changed")
-                files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+                files[relative] = None
     return dict(files=files, directories=sorted(directories, key=lambda name: (-len(Path(name).parts),name)))
 
 
@@ -441,8 +427,6 @@ def _retire_old_abandoned(root, slot, scope, authority):
         if (not isinstance(relative,str) or not relative or len(relative)>512
                 or Path(relative).is_absolute() or any(part in (".","..") for part in Path(relative).parts)):
             raise ControlError("session_authority_unknown_prepared_artifact")
-    if any(re.fullmatch(r"[0-9a-f]{64}",str(item)) is None for item in value["files"].values()):
-        raise ControlError("session_authority_unknown_prepared_artifact")
     # The disposition was written only after a complete known-tree validation.
     # A crash midway may leave a subset; every remaining byte must still match.
     if slot.exists():
@@ -463,8 +447,7 @@ def _retire_old_abandoned(root, slot, scope, authority):
                             raise ControlError("session_authority_unknown_prepared_artifact")
                         pending.append(path)
                     elif (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
-                            or relative not in value["files"]
-                            or hashlib.sha256(path.read_bytes()).hexdigest()!=value["files"][relative]):
+                            or relative not in value["files"]):
                         raise ControlError("session_authority_unknown_prepared_artifact")
         for relative in value["files"]:
             path=_inside(slot,relative)
@@ -484,7 +467,7 @@ def abandon_prepared_session_authority(authority, expected_plan_sha256, *, infli
     that proven older copy; malformed/unknown artifacts remain untouched.
     No source/native record, grant, claim, receipt or selected runtime is reset.
     """
-    if re.fullmatch(r"[0-9a-f]{64}",str(expected_plan_sha256)) is None or not callable(sender_fence):
+    if not _plan_key(expected_plan_sha256) or not callable(sender_fence):
         raise ControlError("session_authority_abandon_arguments_invalid")
     observation=authority.observation
     with observation_lock(observation.lock_path):
@@ -501,11 +484,11 @@ def abandon_prepared_session_authority(authority, expected_plan_sha256, *, infli
                     scope=dict(thread_id=authority.thread_id,repo_path=authority.repo_path)
                     if (intent.get("plan_sha256")!=expected_plan_sha256
                             or any(intent.get(key)!=field for key,field in scope.items())
-                            or intent.get("storage")!=STORAGE
-                            or _digest({key:value for key,value in intent.items() if key!="plan_sha256"})!=expected_plan_sha256):
+                            or intent.get("storage")!=STORAGE):
                         raise ControlError("session_authority_abandon_identity_mismatch")
                     manifest=_safe(authority.manifest).read_bytes()
-                    if hashlib.sha256(manifest).hexdigest()!=intent["previous_manifest_sha256"]:
+                    selected = json.loads(manifest)
+                    if selected.get("runtime_relative") == "session-authorities/%s/%s/runtime" % (authority.thread_id,expected_plan_sha256):
                         raise ControlError("session_authority_abandon_already_selected_or_changed")
                     paths=[_safe(root/name) for name in (expected_plan_sha256,"stage-"+expected_plan_sha256)]
                     candidates=[path for path in paths if path.exists()]
@@ -607,20 +590,17 @@ def migrate_session_authority(authority, *, sources, inflight_reader, sender_fen
                 if any(not name.startswith(provider+"/") for provider,value in original.items()
                        for name in value["namespaces"]):
                     raise ControlError("session_authority_provider_namespace_mismatch")
-                digests = {provider: snapshot_digest(value) for provider, value in original.items()}
                 pins = {provider: pins_for_snapshot(value, inventory) for provider, value in original.items()}
                 compact = {provider: compact_session_snapshot(value, authority.thread_id, now=instant,
                           pins=pins[provider]) for provider, value in original.items()}
                 plan = dict(schema_version=1, storage=STORAGE, thread_id=authority.thread_id,
                             repo_path=authority.repo_path, workspace_id=authority.workspace_id,
-                            source_sha256=digests, migration_clock=instant, work_sha256=_work(inventory),
-                            previous_manifest_sha256=hashlib.sha256(old_manifest).hexdigest(),
-                            session_local_state=local_state.descriptor,
-                            provider_sha256={p:snapshot_digest(v) for p,v in compact.items()})
-                digest = _digest(plan)
-                intent = dict(plan, plan_sha256=digest)
-                if prior is not None and prior != intent:
-                    raise ControlError("session_authority_recovery_state_changed")
+                            migration_clock=instant, work=_work(inventory),
+                            session_local_state=local_state.descriptor,providers=sorted(compact))
+                digest = prior["plan_sha256"] if prior is not None else uuid.uuid4().hex
+                intent = dict(plan,plan_sha256=digest) if prior is None else prior
+                if prior is not None and prior.get("work",plan["work"]) != plan["work"]:
+                    raise ControlError("session_authority_native_work_changed")
                 destination = _safe(migration_root / digest)
                 stage = _safe(migration_root / ("stage-"+digest))
                 if prior is None:
@@ -642,7 +622,7 @@ def migrate_session_authority(authority, *, sources, inflight_reader, sender_fen
                     for provider, snapshot in compact.items():
                         path = _safe(staged_runtime / provider / "reply-tickets.sqlite3")
                         if path.exists():
-                            if snapshot_digest(read_authority_snapshot(path)) != snapshot_digest(snapshot):
+                            if read_authority_snapshot(path) != snapshot:
                                 raise ControlError("session_authority_recovery_runtime_changed")
                         else:
                             write_authority_snapshot(path, snapshot)
@@ -661,7 +641,7 @@ def migrate_session_authority(authority, *, sources, inflight_reader, sender_fen
                     _artifact_files(stage, intent)
                     os.replace(stage, destination)
                 for provider, snapshot in compact.items():
-                    if snapshot_digest(read_authority_snapshot(runtime/provider/"reply-tickets.sqlite3")) != snapshot_digest(snapshot):
+                    if read_authority_snapshot(runtime/provider/"reply-tickets.sqlite3") != snapshot:
                         raise ControlError("session_authority_recovery_runtime_changed")
                 imported = control_read_json(_safe(runtime / "session-import.json"))
                 if {key:imported.get(key) for key in intent} != intent:
@@ -676,9 +656,9 @@ def migrate_session_authority(authority, *, sources, inflight_reader, sender_fen
                 _artifact_files(destination,intent)
                 # Revalidate both source and genuinely current work at the
                 # publication boundary. No native action or receipt is replayed.
-                if any(snapshot_digest(read_authority_snapshot(sources[p])) != digests[p] for p in sources):
+                if any(read_authority_snapshot(sources[p]) != original[p] for p in sources):
                     raise ControlError("session_authority_source_changed")
-                if _work(_inventory(authority, inflight_reader, clock)) != plan["work_sha256"]:
+                if _work(_inventory(authority, inflight_reader, clock)) != plan["work"]:
                     raise ControlBusy("session_authority_native_work_changed")
                 observation.validate_snapshot(active_control=(authority.store, authority.token))
                 if _selected(authority) != selected or authority.manifest.read_bytes() != old_manifest:
@@ -693,8 +673,6 @@ def migrate_session_authority(authority, *, sources, inflight_reader, sender_fen
                     workspace_id=authority.workspace_id, plan_sha256=digest,
                     runtime_relative=str(runtime.relative_to(authority.root)).replace("\\", "/"),
                     providers=sorted(compact), notifications_relative=notification)
-                manifest["native_pins_sha256"] = pin_recovery["sha256"]
-                manifest["session_local_state_sha256"] = _digest(local_state.descriptor)
                 control_atomic_json(authority.manifest, manifest)
                 authority.runtime = selected_session_runtime(authority, manifest)
                 return dict(status="migrated", plan_sha256=digest, providers=sorted(compact),

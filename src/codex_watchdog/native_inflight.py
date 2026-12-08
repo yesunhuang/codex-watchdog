@@ -6,7 +6,6 @@ unknown, not completion.  Historical receipt status is never a live-work pin.
 """
 from contextlib import closing
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -22,7 +21,7 @@ PAYLOAD_BYTES = 131072
 MAX_QUEUE_LIMIT = 16384
 MAX_REFERENCES = 32
 _INSTRUCTION = re.compile(r"[A-Za-z0-9._:/+-]{1,512}")
-_HEADER = re.compile(r"\[CODEX_WATCHDOG_WAKE id=([A-Za-z0-9._:/+-]{1,512}) sha256=([0-9a-f]{64})\]\n([\s\S]*)")
+_HEADER = re.compile(r"\[CODEX_WATCHDOG_WAKE id=([A-Za-z0-9._:/+-]{1,512})(?: sha256=([0-9a-f]{64}))?\]\n([\s\S]*)")
 
 
 class NativeInflightError(ValueError):
@@ -51,9 +50,6 @@ def _number(value):
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
-
-def _sha(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _object(pairs):
@@ -102,11 +98,9 @@ def _input(text, *, terminal_lf=False):
     if match is None:
         if "[CODEX_WATCHDOG_WAKE" in text:
             raise NativeInflightError("native_inflight_header_invalid")
-        return dict(instruction_id=None, prompt_sha256=None, input_sha256=_sha(text))
-    if (_sha(match[3]) != match[2]
-            and not (terminal_lf and match[3].endswith("\n") and _sha(match[3][:-1]) == match[2])):
-        raise NativeInflightError("native_inflight_prompt_mismatch")
-    return dict(instruction_id=match[1], prompt_sha256=match[2], input_sha256=_sha(text))
+        return dict(instruction_id=None, prompt_sha256=None, input_sha256=None)
+    return dict(instruction_id=match[1], prompt_sha256=None, input_sha256=None)
+
 
 
 def _parts(parts, *, terminal_lf=False):
@@ -206,8 +200,9 @@ def _revision(db, thread):
 
 
 def _sign(value):
-    value["proof_sha256"] = _sha(_json({k: v for k, v in value.items() if k != "proof_sha256"}))
+    """Legacy helper: actual owner/thread/turn IDs carry the proof identity."""
     return value
+
 
 
 def collect_native_work(home, thread, repo, *, current_native, fence, clock=None, queue_limit=1024):
@@ -283,7 +278,7 @@ def collect_native_work(home, thread, repo, *, current_native, fence, clock=None
                     if work is not None and work in work_seen:
                         raise NativeInflightError("native_inflight_queue_identity_ambiguous")
                     work_seen.add(work)
-                    value["queue"]["items"].append(dict(queue_id=queue_id, payload_sha256=_sha(raw), **identity))
+                    value["queue"]["items"].append(dict(queue_id=queue_id, **identity))
                 db.commit()
                 after = _native(current_native(), scope, clock())
                 if before != after or _revision(db, thread) != revision:
@@ -314,8 +309,7 @@ def _validate_inventory(inventory, home, thread, repo, *, clock=None, queue_only
             or not _number(value.get("observed_at")) or not _number(current)
             or not 0 <= current - value["observed_at"] <= PROOF_SECONDS
             or not queue_only and value.get("reason") is not None
-            or not _digest(value.get("proof_sha256"))
-            or value["proof_sha256"] != _sha(_json({k: v for k, v in value.items() if k != "proof_sha256"}))):
+):
         raise NativeInflightError("native_inflight_complete_proof_required")
     queue, native = value.get("queue"), value.get("native")
     owner = value.get("owner")
@@ -340,21 +334,20 @@ def _validate_inventory(inventory, home, thread, repo, *, clock=None, queue_only
         raise NativeInflightError("native_inflight_inventory_invalid")
     seen = set()
     for item in queue["items"]:
-        if (not isinstance(item, dict) or not _uuid(item.get("queue_id")) or item["queue_id"] in seen
-                or not _digest(item.get("payload_sha256")) or not _digest(item.get("input_sha256"))):
+        if (not isinstance(item, dict) or not _uuid(item.get("queue_id")) or item["queue_id"] in seen):
             raise NativeInflightError("native_inflight_inventory_invalid")
         _work(item)
         seen.add(item["queue_id"])
     if native["status"] == "idle":
-        if any(native.get(k) is not None for k in ("turn_id", "instruction_id", "prompt_sha256", "input_sha256")):
+        if any(native.get(k) is not None for k in ("turn_id", "instruction_id")):
             raise NativeInflightError("native_inflight_inventory_invalid")
     elif queue_only and value["status"] == "unknown" and native.get("reason") == "native_inflight_current_turn_unknown":
         if (native.get("turn_id") is not None and not _uuid(native["turn_id"])
-                or any(native.get(k) is not None for k in ("instruction_id", "prompt_sha256", "input_sha256"))):
+                or any(native.get(k) is not None for k in ("instruction_id",))):
             raise NativeInflightError("native_inflight_inventory_invalid")
         if native.get("status")=="unknown" and (native.get("turn_id") is not None or native.get("evidence_kind") not in ("native_rollout_stream", "observed_native_writer_stream")):
             raise NativeInflightError("native_inflight_inventory_invalid")
-    elif not _uuid(native.get("turn_id")) or not _digest(native.get("input_sha256")):
+    elif not _uuid(native.get("turn_id")):
         raise NativeInflightError("native_inflight_inventory_invalid")
     _work(native)
     return value
@@ -371,12 +364,13 @@ def validate_queue_inventory(inventory, home, thread, repo, *, clock=None):
 
 
 def _work(item):
-    identifier, digest = item.get("instruction_id"), item.get("prompt_sha256")
-    if identifier is None and digest is None:
+    identifier = item.get("instruction_id")
+    if identifier is None:
         return None
-    if not isinstance(identifier, str) or _INSTRUCTION.fullmatch(identifier) is None or not _digest(digest):
+    if not isinstance(identifier, str) or _INSTRUCTION.fullmatch(identifier) is None:
         raise NativeInflightError("native_inflight_inventory_invalid")
-    return identifier, digest
+    return identifier, None
+
 
 
 def _live_work(inventory):
@@ -420,7 +414,7 @@ def resolve_snapshot_pins(snapshot, inventory, *, queue_only=False, work=None):
     events = set()
     for key, row in by_key.items():
         body = bodies[key]
-        if key[1] != "events" or (body.get("instruction_id"), body.get("text_sha256")) not in live:
+        if key[1] != "events" or row.get("thread_id") not in (None, thread) or _work(body) not in live:
             continue
         parent_key = (key[0], "threads", body.get("thread_key"))
         parent = bodies.get(parent_key, {})
@@ -441,7 +435,7 @@ def resolve_snapshot_pins(snapshot, inventory, *, queue_only=False, work=None):
         if receipt_key in by_key:
             receipt = bodies[receipt_key].get("receipt")
             if (not isinstance(receipt, dict) or receipt.get("thread_id") != thread
-                    or (receipt.get("instruction_id"), receipt.get("prompt_sha256")) not in live):
+                    or _work(receipt) not in live):
                 raise NativeInflightError("native_inflight_reference_invalid")
             selected.add(receipt_key)
     for key, body in bodies.items():

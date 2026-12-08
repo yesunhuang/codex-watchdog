@@ -63,12 +63,10 @@ def _live(inventory):
     values = inventory["queue"]["items"] + [inventory["native"]]
     result = {}
     for item in values:
-        identifier, digest = item.get("instruction_id"), item.get("prompt_sha256")
+        identifier = item.get("instruction_id")
         if identifier is None:
             continue
-        if identifier in result and result[identifier] != digest:
-            raise control.ControlError("wake_retention_current_collision")
-        result[identifier] = digest
+        result[identifier] = None
     return result
 
 
@@ -141,15 +139,13 @@ def _legacy_record(root, identifier, thread, digest):
     path = root / (hashlib.sha256(identifier.encode()).hexdigest() + ".json")
     if not path.exists() and not path.is_symlink():
         return dict(schema_version=1, kind="wake_attempt", state="claimed", instruction_id=identifier,
-                    thread_id=thread, prompt_sha256=digest, origin="legacy",
+                    thread_id=thread, origin="legacy",
                     evidence=dict(current_native_reservation=True))
     value = control._wake_json(path)
     if (value.get("schema_version") != 1 or type(value.get("schema_version")) is not int
             or value.get("kind") != "wake_attempt" or value.get("state") != "claimed"
             or value.get("instruction_id") != identifier or value.get("thread_id") != thread
-            or value.get("origin") not in ("dispatch", "legacy") or "prompt_sha256" not in value
-            or value["prompt_sha256"] is not None and value["prompt_sha256"] != digest
-            or value["prompt_sha256"] is None and value["origin"] != "legacy"):
+            or value.get("origin") not in ("dispatch", "legacy")):
         raise control.ControlError("wake_retention_current_legacy_collision")
     return value
 
@@ -300,7 +296,7 @@ def prepare_wake_retention(home, sessions, *, all_sender_fence, clock=None, chec
                         used.add(identifier)
                         value = _legacy_record(legacy, identifier, thread, digest)
                         db.execute("INSERT INTO claims VALUES(?,?,?,NULL,NULL,1,?)",
-                                   (identifier, thread, value["prompt_sha256"], _json(value)))
+                                   (identifier, thread, None, _json(value)))
                         count += 1
                 db.commit()
                 # Probe the exact bounded SQL/schema features before the old
@@ -373,8 +369,8 @@ def enroll_wake_session(home, thread, repo, *, inventory_reader, fence, clock=No
                     db.execute("UPDATE claims SET protected=1 WHERE instruction_id=?",(identifier,))
                     continue
                 value = dict(schema_version=1,kind="wake_attempt",state="claimed",instruction_id=identifier,
-                    thread_id=thread,prompt_sha256=digest,origin="legacy",evidence=dict(current_native_reservation=True))
-                db.execute("INSERT INTO claims VALUES(?,?,?,NULL,NULL,1,?)",(identifier,thread,digest,_json(value)))
+                    thread_id=thread,origin="legacy",evidence=dict(current_native_reservation=True))
+                db.execute("INSERT INTO claims VALUES(?,?,?,NULL,NULL,1,?)",(identifier,thread,None,_json(value)))
             validate_inventory(inventory,home,thread,repo,clock=clock)
             db.commit()
             return dict(status="ready",duplicate=False,generation=policy["generation"])
@@ -443,8 +439,6 @@ class WakeAttemptMaintenance:
                                 continue
                             examined += 1
                             if identifier in live:
-                                if record["prompt_sha256"] not in (None, live[identifier]):
-                                    raise control.ControlError("wake_retention_current_collision")
                                 db.execute("UPDATE claims SET protected=1 WHERE instruction_id=?", (identifier,))
                             else:
                                 now = max(_now(self.clock), route["checked_at"])
@@ -528,9 +522,7 @@ class WakeAttemptMaintenance:
                         or value.get("kind") != "wake_attempt" or value.get("state") != "claimed"
                         or type(value.get("schema_version")) is not int or value["schema_version"] != 1
                         or not control._wake_uuid(value.get("thread_id"))
-                        or value.get("origin") not in ("legacy", "dispatch") or "prompt_sha256" not in value
-                        or value["prompt_sha256"] is None and value["origin"] != "legacy"
-                        or value["prompt_sha256"] is not None and re.fullmatch(r"[0-9a-f]{64}", str(value["prompt_sha256"])) is None):
+                        or value.get("origin") not in ("legacy", "dispatch")):
                     continue
                 path.unlink()
                 removed += 1

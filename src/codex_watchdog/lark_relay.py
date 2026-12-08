@@ -199,12 +199,8 @@ class LarkReplyRelay(ExactThreadRelay):
             if len({mapping.target for mapping in mappings}) != 1:
                 return ReplyResult("ignored_ambiguous_thread")
             mapping = mappings[0]
-            identity = {"app_id": header["app_id"], "chat_id": chat_id, "message_id": message_id,
-                        "root_id": message.get("root_id"), "parent_id": message.get("parent_id"),
-                        "sender": open_id, "text_sha256": sha256_text(text),
-                        "thread_id": mapping.target.thread_id}
-            fingerprint = sha256_text(json.dumps(identity, sort_keys=True, separators=(",", ":")))
             event_key = "lark:" + self.config.scope + ":" + event_id
+            fingerprint = event_key
             if parsed_access is not None:
                 return self._handle_access_command(header, message, event_key, mapping,
                     chat_id, open_id, text, *parsed_access)
@@ -313,19 +309,7 @@ class LarkReplyRelay(ExactThreadRelay):
                                            workspace_id=mapping.target.workspace_id,
                                            delivery_status=code if code in safe_codes else "lark_user_verify_failed")
 
-        mentions = message.get("mentions")
-        mentions_sha256 = sha256_text(json.dumps(mentions, sort_keys=True, separators=(",", ":"))
-                                      if isinstance(mentions, list) else "")
-        identity = {
-            "provider": "lark", "scope": self.config.scope,
-            "chat": chat_id, "parent": mapping.message_id,
-            "message": message_id, "sender": open_id,
-            "operation": operation, "delegate": delegate_id,
-            "target": mapping.target.to_dict(),
-            "text_sha256": sha256_text(text),
-            "mentions_sha256": mentions_sha256,
-        }
-        payload_sha256 = sha256_text(json.dumps(identity, sort_keys=True, separators=(",", ":")))
+        payload_sha256 = event_key  # Legacy parameter: stable provider event identity.
 
         try:
             result = access.apply(
@@ -396,4 +380,4 @@ class LarkReplyRelay(ExactThreadRelay):
 
     @staticmethod
     def _error_digest(error):
-        return sha256_text("lark_reply_failed\0" + type(error).__module__ + "." + type(error).__qualname__)
+        return "lark_reply_failed:" + type(error).__module__ + "." + type(error).__qualname__

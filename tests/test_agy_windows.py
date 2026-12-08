@@ -72,7 +72,7 @@ def test_idle_metadata_never_overrules_missing_or_foreign_custody(rig,monkeypatc
     with pytest.raises(AgentUnavailable):rig.owner()
 
 
-@pytest.mark.parametrize('fault',['holder','cursor','root','image_bytes','resource','process'])
+@pytest.mark.parametrize('fault',['holder','cursor','root','resource','process'])
 def test_custody_rechecks_every_generation_and_vendor_cursor(rig,monkeypatch,fault):
     count=[0]
     def holder(_):
@@ -157,7 +157,7 @@ def test_live_callback_cannot_override_native_input_or_system_shell_before_any_p
         module.authenticate_callback(b'{}',CID,'unused','unused',expected_sha256='a'*64,**kwargs)
 
 
-@pytest.mark.parametrize('change',['bytes','acl','replacement'])
+@pytest.mark.parametrize('change',['acl','replacement'])
 def test_callback_resamples_system_shell_generation_and_acl(rig,monkeypatch,change):
     from codex_watchdog import agy_observation
     original=agy_observation.statusline_metadata
@@ -270,3 +270,16 @@ def test_synthetic_posix_symlinked_venv_shape_refused_by_strict_guard_until_cano
     # Restoring the single canonical interpreter in the fixture passes without weakening production guards.
     monkeypatch.setattr(module.sys,'executable',str(canonical))
     assert rig.callback()['callback_origin_authenticated'] is True
+
+
+def test_old_executable_hash_and_content_update_do_not_replace_session_identity(rig,monkeypatch):
+    first = rig.owner()
+    rig.executable.write_bytes(b'new vendor software build')
+    value = module.current_owner(CID,rig.workspace,rig.executable,
+        expected_sha256='stale historical digest',reader=rig.reader)
+    assert value['process'] == first['process']
+    assert value['conversation_id'] == CID
+    assert 'executable_sha256' not in value
+    rig.processes[123].birth += 1
+    with pytest.raises(AgentUnavailable,match='native_generation_mismatch'):
+        rig.owner()

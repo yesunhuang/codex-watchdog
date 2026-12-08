@@ -54,18 +54,11 @@ def control_wake_attempt_read(codex_home, instruction_id, thread_id=None, prompt
                 or value["schema_version"] != 1 or value.get("kind") != "wake_attempt"
                 or value.get("state") != "claimed" or value.get("instruction_id") != instruction_id
                 or str(uuid.UUID(value.get("thread_id"))) != value.get("thread_id")
-                or "prompt_sha256" not in value
-                or value.get("prompt_sha256") is not None
-                and re.fullmatch(r"[0-9a-f]{64}", str(value["prompt_sha256"])) is None
                 or value.get("origin") not in ("dispatch", "legacy")):
-            raise ValueError()
-        if value["prompt_sha256"] is None and value["origin"] != "legacy":
             raise ValueError()
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         raise ControlError("wake_attempt_record_invalid")
-    if (thread_id is not None and value["thread_id"] != thread_id
-            or prompt_sha256 is not None and value["prompt_sha256"] is not None
-            and value["prompt_sha256"] != prompt_sha256):
+    if thread_id is not None and value["thread_id"] != thread_id:
         raise ControlError("wake_attempt_id_collision")
     return value
 
@@ -129,21 +122,19 @@ def _wake_attempt_sync(path):
             os.close(fd)
 
 
-def control_wake_attempt_claim(codex_home, instruction_id, thread_id, prompt_sha256,
+def control_wake_attempt_claim(codex_home, instruction_id, thread_id, prompt_sha256=None,
                                origin="dispatch", evidence=None):
     path = control_wake_attempt_path(codex_home, instruction_id)
     held = vars(threading).get("_watchdog_wake_attempt_held")
     if held is None or str(path.with_suffix(".lock")) not in getattr(held, "keys", ()):
         raise ControlError("wake_attempt_lock_required")
-    if (str(uuid.UUID(thread_id)) != thread_id or origin not in ("dispatch", "legacy")
-            or prompt_sha256 is None and origin != "legacy"
-            or prompt_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", str(prompt_sha256)) is None):
+    if str(uuid.UUID(thread_id)) != thread_id or origin not in ("dispatch", "legacy"):
         raise ControlError("wake_attempt_identity_invalid")
     previous = control_wake_attempt_read(codex_home, instruction_id, thread_id, prompt_sha256)
     if previous is not None:
         return dict(previous, duplicate=True)
     value = dict(schema_version=1, kind="wake_attempt", state="claimed", instruction_id=instruction_id,
-                 thread_id=thread_id, prompt_sha256=prompt_sha256, origin=origin)
+                 thread_id=thread_id, origin=origin)
     if evidence is not None:
         value["evidence"] = evidence
     raw = (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
@@ -191,8 +182,7 @@ def control_adopt_legacy_wake(store, observer):
         if not isinstance(instruction_id, str) or not instruction_id:
             continue
         wake = owner_path.parent.parent.parent / "remote-wake" / (hashlib.sha256(instruction_id.encode()).hexdigest() + ".json")
-        digest = None
-        evidence = dict(owner_sha256=hashlib.sha256(json.dumps(owner, sort_keys=True).encode()).hexdigest())
+        evidence = dict(owner_thread_id=owner.get("thread_id"), instruction_id=instruction_id)
         if not wake.is_symlink() and wake.resolve() == wake and wake.is_file():
             try:
                 with wake.open("rb") as handle:
@@ -200,16 +190,13 @@ def control_adopt_legacy_wake(store, observer):
                 record = json.loads(raw) if len(raw) <= 131072 else None
                 if (isinstance(record, dict) and record.get("instruction_id") == instruction_id
                         and record.get("thread_id") == store.thread_id):
-                    candidate = record.get("prompt_sha256")
-                    if isinstance(candidate, str) and re.fullmatch(r"[0-9a-f]{64}", candidate):
-                        digest = candidate
-                    evidence["wake_sha256"] = hashlib.sha256(raw).hexdigest()
+                    evidence["legacy_wake_instruction_id"] = record["instruction_id"]
             except (OSError, ValueError, RecursionError):
                 pass
         try:
             with control_wake_attempt_lock(store.codex_home, instruction_id):
                 adopted.append(control_wake_attempt_claim(store.codex_home, instruction_id,
-                               store.thread_id, digest, origin="legacy", evidence=evidence))
+                               store.thread_id, None, origin="legacy", evidence=evidence))
         except ControlBusy:
             raise  # A currently held courier lock remains a live handoff fence.
         except ControlError as exc:

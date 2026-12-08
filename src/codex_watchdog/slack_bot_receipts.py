@@ -99,7 +99,7 @@ class BotCommandReceipts:
                 or entry.get("source_key") != SlackThreadStore.thread_key(
                     entry.get("channel_id"), entry.get("thread_ts"))
                 or any(not _digest(entry.get(name)) for name in (
-                    "event_key_digest", "message_key_digest", "payload_sha256"))
+                    "event_key_digest", "message_key_digest"))
                 or entry.get("state") not in ("claimed", "sent", "uncertain")
                 or (entry["state"] == "sent" and not valid_slack_timestamp(entry.get("message_ts")))
                 or (entry["state"] != "sent" and entry.get("message_ts") is not None)):
@@ -118,17 +118,16 @@ class BotCommandReceipts:
         entry = self.access._get(db, "events", key)
         if entry is None:
             return None
-        required = {"admission_schema", "thread_key", "message_key", "payload_sha256", "text_sha256",
+        required = {"admission_schema", "thread_key", "message_key",
                     "instruction_id", "text_chars", "state", "delivery_status", "created_at", "updated_at", "error_sha256"}
         if (not required.issubset(entry)
                 or type(entry.get("admission_schema")) is not int or entry["admission_schema"] != 1
                 or any(not _digest(entry.get(name)) for name in (
-                    "thread_key", "message_key", "payload_sha256", "text_sha256"))
+                    "thread_key", "message_key"))
                 or entry.get("instruction_id") != "slackbot:" + key[:40]
                 or type(entry.get("text_chars")) is not int or entry["text_chars"] < 1
                 or entry.get("state") not in ("dispatching", "delivered", "uncertain")
                 or not isinstance(entry.get("created_at"), str) or not entry["created_at"]
-                or (entry["error_sha256"] is not None and not _digest(entry["error_sha256"]))
                 or (entry["state"] == "dispatching"
                     and (entry["delivery_status"] is not None or entry["updated_at"] is not None))
                 or (entry["state"] != "dispatching" and (
@@ -141,8 +140,7 @@ class BotCommandReceipts:
     def _physical(self, db, key):
         entry = self.access._get(db, "messages", key)
         if entry is not None and (type(entry.get("schema_version")) is not int
-                or entry["schema_version"] != 1 or not _digest(entry.get("event_key"))
-                or not _digest(entry.get("payload_sha256"))):
+                or entry["schema_version"] != 1 or not _digest(entry.get("event_key"))):
             raise ValueError("slack_bot_receipt_message_invalid")
         return entry
 
@@ -157,7 +155,7 @@ class BotCommandReceipts:
                 or entry.get("request_id") != context.request_id
                 or not valid_slack_channel_id(entry.get("scope"))
                 or any(not _digest(entry.get(name)) for name in (
-                    "source_key", "event_key_digest", "message_key_digest", "payload_sha256"))):
+                    "source_key", "event_key_digest", "message_key_digest"))):
             raise ValueError("slack_bot_receipt_request_invalid")
         source = self.access._source(db, entry["source_key"], target, active=False)
         if (source is None or entry.get("channel_id") != source["channel_id"]
@@ -168,9 +166,7 @@ class BotCommandReceipts:
         if (event is None or physical is None
                 or event["thread_key"] != entry["source_key"]
                 or event["message_key"] != entry["message_key_digest"]
-                or event["payload_sha256"] != entry["payload_sha256"]
-                or physical["event_key"] != entry["event_key_digest"]
-                or physical["payload_sha256"] != entry["payload_sha256"]):
+                or physical["event_key"] != entry["event_key_digest"]):
             raise ValueError("slack_bot_receipt_request_invalid")
         return entry, event
 
@@ -179,8 +175,6 @@ class BotCommandReceipts:
         event = self._event(db, event_key)
         physical = self._physical(db, message_key)
         if physical is not None:
-            if physical["payload_sha256"] != context.payload_sha256:
-                raise ValueError("slack_bot_receipt_identity_collision")
             original = self._event(db, physical["event_key"])
             if original is None:
                 raise ValueError("slack_bot_receipt_identity_collision")
@@ -188,7 +182,7 @@ class BotCommandReceipts:
                 raise ValueError("slack_bot_receipt_identity_collision")
             event = original
         if event is not None and (physical is None or event["thread_key"] != context.source_key
-                or event["message_key"] != message_key or event["payload_sha256"] != context.payload_sha256):
+                or event["message_key"] != message_key):
             raise ValueError("slack_bot_receipt_identity_collision")
         self.access._human_control_collision(db, context.event_key, context.message_key)
         return event
@@ -200,7 +194,7 @@ class BotCommandReceipts:
             target=context.target.to_dict(), source_key=context.source_key,
             channel_id=source["channel_id"], thread_ts=source["thread_ts"],
             event_key_digest=sha256_text(context.event_key),
-            message_key_digest=sha256_text(context.message_key), payload_sha256=context.payload_sha256,
+            message_key_digest=sha256_text(context.message_key),
             outcome=outcome, category=_CATEGORIES[outcome])
 
     def claim(self, context: BotReceiptContext, outcome: str) -> Optional[BotReceiptClaim]:
@@ -232,7 +226,7 @@ class BotCommandReceipts:
                 if (original["scope"] != self.access.scope or original["target"] != context.target.to_dict()
                         or original["source_key"] != context.source_key
                         or original["message_key_digest"] != sha256_text(context.message_key)
-                        or original["payload_sha256"] != context.payload_sha256 or current != event):
+                        or current != event):
                     raise ValueError("slack_bot_receipt_identity_collision")
                 delivered = event["state"] == "delivered" and event["delivery_status"] in _DELIVERED
                 if (outcome == "queued") != delivered:

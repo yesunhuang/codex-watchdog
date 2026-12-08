@@ -50,6 +50,46 @@ def test_current_references_are_pinned_before_prune_then_retired_by_true_idle(ri
     assert retained.pins.export()["bindings"]==[]
 
 
+@pytest.mark.parametrize("legacy_index", [False, True])
+@pytest.mark.parametrize("legacy_digest", [None, "stale content metadata"])
+def test_original_instruction_pins_without_content_metadata(rig, legacy_index, legacy_digest):
+    _, _, current, _ = prepare(rig)
+    path = rig.runtime / "slack/reply-tickets.sqlite3"
+    with sqlite3.connect(path) as db:
+        if legacy_index:
+            db.execute("DROP INDEX native_event_work")
+            db.execute("CREATE INDEX native_event_work ON records(thread_id,"
+                "json_extract(value,'$.instruction_id'),json_extract(value,'$.text_sha256')) "
+                "WHERE kind='events' AND json_valid(value)")
+        for namespace, key, raw in db.execute("SELECT namespace,key,value FROM records WHERE kind='events'").fetchall():
+            value = json.loads(raw)
+            if legacy_digest is None:
+                value.pop("text_sha256", None)
+            else:
+                value["text_sha256"] = legacy_digest
+            db.execute("UPDATE records SET value=? WHERE namespace=? AND kind='events' AND key=?",
+                       (json.dumps(value), namespace, key))
+        index_before = db.execute("SELECT sql FROM sqlite_master WHERE name='native_event_work'").fetchone()
+    retained = binding(rig)
+    with journal(rig, retained).transaction() as db:
+        assert flags(db) == [(1,)] * len(current)
+        assert db.execute("SELECT sql FROM sqlite_master WHERE name='native_event_work'").fetchone() == index_before
+        assert retained.last_result["registered"] == 1
+
+
+def test_duplicate_instruction_records_defer_gc_without_selecting_by_content(rig):
+    from codex_watchdog.native_inflight import NativeInflightError
+    prepare(rig)
+    with sqlite3.connect(rig.runtime / "slack/reply-tickets.sqlite3") as db:
+        row = db.execute("SELECT namespace,kind,value,thread_id FROM records WHERE kind='events' AND key=?",
+                         (sha("event"),)).fetchone()
+        value = json.loads(row[2]); value["text_sha256"] = "different legacy metadata"
+        db.execute("INSERT INTO records(namespace,kind,key,value,thread_id) VALUES(?,?,?,?,?)",
+                   (row[0], row[1], "duplicate-event", json.dumps(value), row[3]))
+        with pytest.raises(NativeInflightError, match="native_retention_event_ambiguous"):
+            current_associations(db, rig.inventory())
+
+
 def test_positive_queue_only_pins_commit_but_unknown_current_turn_defers_gc(rig):
     _, _, current, old = prepare(rig)
     rig.native_status="active";rig.active_text=None
@@ -104,7 +144,7 @@ def test_actual_transaction_commit_stays_inside_the_supplied_fence(rig,monkeypat
 @pytest.mark.parametrize("index,columns,condition", [
     ("native_event_work", "namespace", "kind='events'"),
     ("native_event_work", "thread_id", "kind='events'"),
-    ("native_event_work", "thread_id,json_extract(value,'$.instruction_id')", "kind='events'"),
+    ("native_event_work", "thread_id,json_extract(value,'$.message_key')", "kind='events'"),
     ("native_request_event", "namespace", "kind='slack_bot_requests'"),
     ("native_ack_event", "json_extract(value,'$.source_namespace')", "kind='slack_bot_receipts'"),
 ])
@@ -138,7 +178,7 @@ def test_original_key_lookup_uses_fixed_indexed_work_under_history_growth(rig,hi
         measured=dict(history=history,sql=len(statements),vm=operations[0])
         plan=db.execute("EXPLAIN QUERY PLAN SELECT namespace,key FROM records INDEXED BY native_event_work "
             "WHERE kind='events' AND json_valid(value) AND thread_id=? AND json_extract(value,'$.instruction_id')=? "
-            "AND json_extract(value,'$.text_sha256')=? LIMIT 2",(THREAD,"slackbot:fixture",sha("fixture"))).fetchall()
+            "LIMIT 2",(THREAD,"slackbot:fixture")).fetchall()
         assert "SEARCH" in str(plan) and "INDEX native_event_work" in str(plan) and "SCAN" not in str(plan)
         with capsys.disabled():print(json.dumps(dict(native_reference_lookup=measured,query_plan=plan)))
 

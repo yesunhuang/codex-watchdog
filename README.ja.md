@@ -46,13 +46,13 @@ Google 公式 Antigravity VS Code 拡張向けの任意の Windows オブザー�
 外部 wake は未対応です。[ガイド](docs/antigravity-observer.md)を参照してください。
 
 
-明示的に登録した Antigravity CLI 会話は、ワークスペース、ネイティブ worker、FIFO、Slack ルートと返信チケットを共通のライフサイクルで使用します。制御されたテキスト専用起動は Neon と Carbon に対応し、新しい会話のネイティブ ID は製品が自動取得します。Windows と macOS では実際のユーザー返信が同じ会話に届くことを検証済みです。既存のプロジェクト権限には個別の互換性検証が必要です。[共通 CLI ガイド](docs/antigravity-canonical.md)と[機能表](docs/antigravity-parity.md)を参照してください。
+明示的に登録した Antigravity CLI 会話は、ワークスペース、ネイティブ worker、FIFO、Slack ルートと返信チケットを共通のライフサイクルで使用します。起動は Neon と Carbon に対応し、新しい会話のネイティブ ID は製品が自動取得します。Windows と macOS では実際のユーザー返信が同じ会話に届くことを検証済みです。ツール権限・モード・サンドボックスはネイティブ CLI が管理し、WatchDog は設定の固定や内容ハッシュによる再審査を行いません。[共通 CLI ガイド](docs/antigravity-canonical.md)と[機能表](docs/antigravity-parity.md)を参照してください。
 
 資格検証済みの既存コーディング Agent は、[初回登録](docs/antigravity-existing-first-binding.md)で
 元の会話とプロジェクト権限を維持できます。回復可能な部分出力や未検証の出力は、同じ承認済み
 ルートで警告付きで送信されます。送信結果と検証済みのタスク完了は別々に記録されます。
 
-読み取り専用の CLI 観測は活動と設定済みモデルのメタデータを検出します。別の端末でネイティブロックを保持している TUI は、回答の自動取得や実行可能な返信ルートを意味しません。正確な所有者、作業ディレクトリ、権限を先に検証します。[モデルに依存しない観測ガイド](docs/antigravity-model-neutral.md)を参照してください。候補ソース、公開パッケージ、各ホストの実際の導入検証は別々に記録します。[プラットフォームガイド](docs/PLATFORM_SUPPORT.md)も確認してください。
+読み取り専用の CLI 観測は活動と設定済みモデルのメタデータを検出します。ネイティブロックを保持している TUI への管理ディスパッチには、正確な所有者・書き込み権・返信ルートの確認が必要です。[モデルに依存しない観測ガイド](docs/antigravity-model-neutral.md)を参照してください。候補ソース、公開パッケージ、各ホストの実際の導入検証は別々に記録します。[プラットフォームガイド](docs/PLATFORM_SUPPORT.md)も確認してください。
 
 基本思想は単純です。成熟したツールは、それぞれの役割をすでによく解決しています。
 GitHub は durable な共同状態と audit history、Slack・Feishu/Lark・QQ は人と Agent の通信、

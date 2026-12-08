@@ -49,11 +49,11 @@ foreach ($receiptGuidePhrase in @("notification-receipts-export", "--runtime", "
 }
 
 foreach ($guideCheck in @(
-    @{ Name = "antigravity-headless.md"; Phrases = @("agy-headless-init", "inline text only", "separate official Antigravity CLI") },
-    @{ Name = "antigravity-parity.md"; Phrases = @("agy-headless-enroll", "request-review", "AppContainer") },
+    @{ Name = "antigravity-headless.md"; Phrases = @("agy-headless-init", "native tools and permissions", "separate official Antigravity CLI") },
+    @{ Name = "antigravity-parity.md"; Phrases = @("agy-headless-enroll", "native permissions", "same original UUID") },
     @{ Name = "antigravity-canonical.md"; Phrases = @("agy-workspace-enable-text", "agy-workspace-launch", "agy-workspace-qualify-existing") },
-    @{ Name = "antigravity-existing-native-schema.md"; Phrases = @("--qualification-sha256", "--activate-control", "--rollback-transaction") },
-    @{ Name = "antigravity-existing-first-binding.md"; Phrases = @("agy-workspace-bind-existing", "HOST_QUALIFIED", "existing_native_bound_paused") },
+    @{ Name = "antigravity-existing-native-schema.md"; Phrases = @("native_settings_owned", "--activate-control", "native permission ownership") },
+    @{ Name = "antigravity-existing-first-binding.md"; Phrases = @("agy-workspace-bind-existing", "native settings", "no WatchDog binding") },
     @{ Name = "antigravity-join-turn-budget.md"; Phrases = @("turn_budget", "timeout_seconds", "stdout_bytes") },
     @{ Name = "NOTIFICATION_RETENTION.md"; Phrases = @("notification-retention-prepare", "--runtime", "--projection", "--quiescence", "caller_native_receipt_not_independent_census") },
     @{ Name = "SESSION_ACTIVITY.md"; Phrases = @("72 hours", "last four", "exact Codex session", "one Hello") }

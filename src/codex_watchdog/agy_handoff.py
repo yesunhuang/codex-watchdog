@@ -12,7 +12,7 @@ import uuid
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import exact_uuid, vendor_session, worker_owner
-from .agy_native import POLICY, MODEL, process_identity
+from .agy_native import process_identity
 from .agy_presence import busy
 from .antigravity_hook import read_json
 from .storage import FileLock, InstructionStore
@@ -135,9 +135,8 @@ def give_back(backend, *, worker_epoch, request_id):
 
 
 def interactive_argv(backend):
-    return [backend.binding['executable'], '--conversation', backend.target.thread_id,
-        '--model', MODEL, '--settings', json.dumps(backend.native.session_policy(),separators=(',', ':')),
-        *backend.native.extra_cli_args()]
+    # Returning to the original interactive peer keeps its native preferences.
+    return [backend.binding['executable'], '--conversation', backend.target.thread_id]
 
 
 def attach(backend, *, worker_epoch, request_id):

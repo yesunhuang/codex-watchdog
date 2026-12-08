@@ -204,7 +204,7 @@ def identity_header(runtime, target, *, mapped=False, model=None, effort=None):
     """Re-read the exact current binding; failure withholds all private fields."""
     if target is None or target.agent_kind != 'agy-headless':
         return ''
-    label = 'agy-headless:' + sha256_text(target.workspace_id)[:12]
+    label = 'agy-headless:' + target.thread_id[:12]
     repo, root, native = 'not a verified Git repository', 'withheld (no verified mapped binding)', None
     if mapped:
         try:
@@ -224,7 +224,7 @@ def identity_header(runtime, target, *, mapped=False, model=None, effort=None):
         except Exception:
             # Presentation must not break independent delivery or disclose
             # metadata from a foreign kind/generation/damaged binding.
-            label = 'agy-headless:' + sha256_text(target.workspace_id)[:12]
+            label = 'agy-headless:' + target.thread_id[:12]
             repo, root, native = 'not a verified Git repository', 'withheld (binding unavailable)', None
     return format_identity_header(
         machine=_machine_label(),
@@ -256,7 +256,7 @@ def external_identity_header(
     from .agy_catalog import exact_uuid
 
     exact_uuid(conversation_id)
-    fallback = 'agy-external-output:' + sha256_text(str(workspace_id))[:12]
+    fallback = 'agy-external-output:' + conversation_id[:12]
     label = fallback
     repo = 'not a verified Git repository'
     root = 'withheld (no verified channel consent)'

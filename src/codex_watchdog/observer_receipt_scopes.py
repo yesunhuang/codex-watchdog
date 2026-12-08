@@ -82,7 +82,7 @@ def _load(store, *, cold=False):
     meta = _decode(row[0] if row else None)
     if (not isinstance(meta, dict) or type(meta.get('schema_version')) is not int
             or meta['schema_version'] != 1 or meta.get('family') != store.family
-            or not _digest(meta.get('plan_sha256')) or meta['plan_sha256'] != store.plan):
+            or not isinstance(meta.get('plan_sha256'), str) or meta['plan_sha256'] != store.plan):
         raise RetentionError('observer_retention_metadata_invalid')
     if 'observer_retention' not in meta:
         if cold:

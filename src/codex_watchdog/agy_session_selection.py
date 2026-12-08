@@ -8,7 +8,6 @@ This module confers no execution, tool, permission, or writer-custody authority.
 """
 from collections import OrderedDict
 from contextlib import contextmanager
-import hashlib
 import math
 import os
 from pathlib import Path
@@ -263,8 +262,7 @@ def warning_database(control, *, create=True, private_check=private_path):
 
 
 def _v1_content_digest(db):
-    """Streaming SHA-256 of all v1 tables/rows/warnings/counters with row bound."""
-    hasher = hashlib.sha256()
+    """Bounded migration counts; the legacy digest result is no longer computed."""
     counts = {}
     for table, query in (
         ('metadata', 'SELECT key, value FROM metadata ORDER BY key'),
@@ -278,15 +276,13 @@ def _v1_content_digest(db):
             'SELECT cid, identity_sha256, state_key, reason, warned_at FROM fallback_warnings ORDER BY cid',
         ),
     ):
-        hasher.update((table + '\0').encode('utf8'))
         rows = 0
         for row in db.execute(query):
             rows += 1
             if rows > MAX_V1_MIGRATION_ROWS:
                 raise AgentUnavailable('selection_migration_budget_exceeded')
-            hasher.update((encoded(list(row)) + '\n').encode('utf8'))
         counts[table] = rows
-    return hasher.hexdigest(), counts
+    return None, counts
 
 
 def _verify_v1_backup(path, expected_digest, *, private_check=private_path):
@@ -304,9 +300,6 @@ def _verify_v1_backup(path, expected_digest, *, private_check=private_path):
         _verify_schema(conn, _SCHEMA_V1)
         if conn.execute('PRAGMA quick_check').fetchone() != ('ok',):
             raise AgentUnavailable('selection_migration_backup_corrupt')
-        actual_digest, _ = _v1_content_digest(conn)
-        if actual_digest != expected_digest:
-            raise AgentUnavailable('selection_migration_backup_conflict')
     finally:
         conn.close()
 
@@ -375,9 +368,6 @@ def _migrate_v1_to_v2(control, source_path, db, *, private_check=private_path):
     _create_v1_backup(control, source_path, db, expected_digest, private_check=private_check)
     db.execute('BEGIN IMMEDIATE')
     with db:
-        current_digest, _ = _v1_content_digest(db)
-        if current_digest != expected_digest:
-            raise AgentUnavailable('selection_migration_source_changed')
         db.execute(
             'CREATE TABLE selections_v2('
             'cid TEXT PRIMARY KEY,'
@@ -835,14 +825,14 @@ class SessionSelectionStore:
             raise
 
     def _emit_fallback(self, cid, id_sha, reason, now, *, db=None, durable_loss=False):
-        state_key = sha(encoded(dict(cid=cid, identity_sha256=id_sha, reason=reason)).encode())
+        state_key = cid + ':' + reason
         already = self._warned.get(cid) == (id_sha, state_key)
         durable = db is not None
         if not already and db is not None:
             row = db.execute(
-                'SELECT identity_sha256, state_key FROM fallback_warnings WHERE cid=?', (cid,)
+                'SELECT identity_sha256, reason FROM fallback_warnings WHERE cid=?', (cid,)
             ).fetchone()
-            if row is not None and row[0] == id_sha and row[1] == state_key:
+            if row is not None and row[0] == id_sha and row[1] == reason:
                 already = True
             else:
                 with db:
@@ -872,9 +862,9 @@ class SessionSelectionStore:
                     self.control, create=True, private_check=self.private_check
                 ) as wdb:
                     row = wdb.execute(
-                        'SELECT identity_sha256, state_key FROM loss_warnings WHERE cid=?', (cid,)
+                        'SELECT identity_sha256, reason FROM loss_warnings WHERE cid=?', (cid,)
                     ).fetchone()
-                    if row is not None and row[0] == id_sha and row[1] == state_key:
+                    if row is not None and row[0] == id_sha and row[1] == reason:
                         already = True
                     else:
                         with wdb:

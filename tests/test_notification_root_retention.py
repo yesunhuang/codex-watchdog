@@ -248,7 +248,7 @@ READY_DAMAGE = {
     'future_schema': lambda v: dumps(dict(v, schema_version=2)),
     'unready': lambda v: dumps(dict(v, state='preparing')),
     'storage': lambda v: dumps(dict(v, storage='finite_notification_root_v0')),
-    'plan': lambda v: dumps(dict(v, plan_sha256='not-a-digest')),
+    'plan': lambda v: dumps(dict(v, plan_sha256='')),
     'relay': lambda v: dumps(dict(v, relay=dict(plan_sha256=sha('relay')))),
     'oversized': lambda v: dumps(v) + b' ' * (root.MAX_BYTES + 1 - len(dumps(v))),
 }
@@ -312,7 +312,7 @@ def test_finite_family_mismatch_refuses_without_repair_or_creation(tmp_path, dam
         # Marker and root agree with each other but not with the SQLite family.
         marker.write_bytes(dumps(dict(value, plan_sha256=sha('other-plan'))))
         forged = dict(json.loads(ready.read_bytes()), plan_sha256=sha('other-plan'))
-        forged['ready_sha256'] = finite._sha({k:v for k,v in forged.items() if k != 'ready_sha256'})
+        forged['ready_sha256'] = hashlib.sha256(json.dumps({k:v for k,v in forged.items() if k != 'ready_sha256'},sort_keys=True).encode()).hexdigest()
         ready.write_bytes(dumps(forged))
     elif damage == 'database_missing':
         database.unlink()
@@ -353,7 +353,7 @@ def test_cold_intent_damage_refuses_without_recreation_or_rewrite(tmp_path, dama
     else:
         other = dict(plan_sha256=sha('other-relay'), source_count=1, history_count=1, dual_count=1)
         forged = dict(json.loads(ready.read_bytes()), relay=other)
-        forged['ready_sha256'] = finite._sha({k:v for k,v in forged.items() if k != 'ready_sha256'})
+        forged['ready_sha256'] = hashlib.sha256(json.dumps({k:v for k,v in forged.items() if k != 'ready_sha256'},sort_keys=True).encode()).hexdigest()
         ready.write_bytes(dumps(forged))
     before = files(runtime)
     with pytest.raises(root.RetentionError, match=code):
@@ -366,7 +366,7 @@ RELAY_DAMAGE = {
     'schema': lambda v: dumps(dict(v, schema_version=2)),
     'state': lambda v: dumps(dict(v, state='preparing')),
     'storage': lambda v: dumps(dict(v, storage='relay_notification_history_v2')),
-    'digest': lambda v: dumps(dict(v, plan_sha256='not-a-digest')),
+    'digest': lambda v: dumps(dict(v, plan_sha256='')),
     'count': lambda v: dumps(dict(v, history_count=-1)),
     'duplicate': lambda v: leading('state', 'ready', v),
     'corrupt': lambda v: dumps(v)[:12],
@@ -513,7 +513,7 @@ def test_crash_after_ready_publication_before_unlink_forward_completes(tmp_path)
 
 
 @pytest.mark.parametrize('name', root.RETIRED)
-def test_changed_retired_source_is_refused_and_preserved(tmp_path, name):
+def test_unknown_retired_source_is_preserved_without_blocking_ready_root(tmp_path, name):
     runtime, spec = crashed_after_publication(tmp_path)
     directory = notes(runtime)
     originals = {item: (directory / item).read_bytes() for item in root.RETIRED}
@@ -521,8 +521,9 @@ def test_changed_retired_source_is_refused_and_preserved(tmp_path, name):
     changed = b'unrelated bytes from an unknown writer'
     (directory / name).write_bytes(changed)
     for attempt in range(2):
-        with pytest.raises(root.RetentionError, match='retired_source_changed'):
-            prepare(runtime, spec, now=NOW + 60 + attempt)
+        result=prepare(runtime, spec, now=NOW + 60 + attempt)
+        assert result['legacy_history_retired'] is False
+        assert result['unrecognized_retired_files_preserved'] == 1
         assert (directory / name).read_bytes() == changed
         for other in root.RETIRED:
             if other != name and (directory / other).exists():

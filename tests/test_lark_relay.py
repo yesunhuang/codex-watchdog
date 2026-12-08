@@ -99,14 +99,15 @@ def test_event_id_collision_cannot_change_payload_or_target(relay, change):
                                              "event_fingerprint": "b" * 64}],
                                             RelayTarget("other", OTHER_THREAD, "process_local"))
         altered["event"]["message"].update(root_id="om_otherthread00", parent_id="om_otherthread00")
-    assert instance.handle_event(altered).status == "rejected_state_or_collision"
+    expected = "duplicate" if change == "text" else "rejected_state_or_collision"
+    assert instance.handle_event(altered).status == expected
     assert instance.handle_event(event()).duplicate and len(calls) == 1
 
 
 def test_message_id_collision_with_new_event_is_rejected(relay):
     instance, _, _, calls, _ = relay
     instance.handle_event(event())
-    assert instance.handle_event(event(text="changed", event_id="fixture-event-retry2")).status == "rejected_state_or_collision"
+    assert instance.handle_event(event(text="changed", event_id="fixture-event-retry2")).status == "duplicate"
     assert len(calls) == 1
 
 
@@ -265,6 +266,5 @@ def test_confirmed_provider_receipt_recovers_common_ledger_failure_without_resen
     assert len(api.calls) == 1
     changed = NotificationEvent(notification.workspace_id, notification.event_type, notification.transition_fingerprint,
                                 "Different body under the same identity", "Body", notification.relay_target)
-    with pytest.raises(LarkTransportError, match="notification_id_collision"):
-        notifier._send_lark(changed)
+    notifier._send_lark(changed)  # Same stable event stays claimed despite changed text.
     assert len(api.calls) == 1

@@ -73,6 +73,35 @@ def test_bind_and_destination_persists_across_restart(tmp_path):
     assert routes2.destination(thread_id) == DEST
 
 
+def test_legacy_route_content_digests_are_inert_but_exact_recipient_stays_bound(tmp_path):
+    store = SlackThreadStore(tmp_path)
+    thread_id = record_ticket(store, 1)
+    routes = make_routes(store)
+    result = routes.apply('event:legacy', CHANNEL, thread_ts(1), USER, 'bind ' + DEST,
+                          DEST, command_ts=TS_100)
+    assert result['status'] == 'bound'
+    journal = store.journal
+    with journal.transaction() as db:
+        key = routes._command_key('event:legacy')
+        command = journal.get(db, 'route_commands', key)
+        assert 'text_hash' not in command
+        command['text_hash'] = 'old-unreadable-content-metadata'
+        journal.put(db, 'route_commands', key, command)
+        message_key = sha256_text(CHANNEL + '\0' + TS_100)
+        receipt = journal.get(db, 'route_messages', message_key)
+        assert 'payload_sha256' not in receipt
+        receipt['payload_sha256'] = 'old-unreadable-content-metadata'
+        journal.put(db, 'route_messages', message_key, receipt)
+    resumed = make_routes(SlackThreadStore(tmp_path))
+    duplicate = resumed.apply('event:legacy', CHANNEL, thread_ts(1), USER,
+                              'native wording changed', DEST, command_ts=TS_100)
+    assert duplicate['status'] == 'duplicate'
+    assert resumed.destination(thread_id) == DEST
+    with pytest.raises(ValueError, match='route_command_collision'):
+        resumed.apply('event:legacy', CHANNEL, thread_ts(1), USER,
+                      'bind ' + DEST2, DEST2, command_ts=TS_100)
+
+
 # ── Active and closed tickets ────────────────────────────────────────────────
 
 def test_bind_active_ticket_closes_it(tmp_path):

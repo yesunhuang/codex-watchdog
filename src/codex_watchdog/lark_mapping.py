@@ -1,4 +1,4 @@
-"""Provider-scoped immutable routing and hash-only admission receipts."""
+"""Provider-scoped immutable routing and stable-ID admission receipts."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -52,22 +52,18 @@ class LarkThreadStore:
             RelayTarget.from_dict(entry.get("target"))
         for key, entry in value["notifications"].items():
             if (not self._digest(key) or not isinstance(entry, dict)
-                    or not self._digest(entry.get("payload_sha256"))
                     or entry.get("state") not in ("uncertain", "sent")):
                 raise ValueError("Lark notification state is malformed")
             if entry["state"] == "sent":
                 self._address(entry.get("chat_id"), entry.get("message_id"))
         for key, entry in value["events"].items():
             if (not self._digest(key) or not isinstance(entry, dict)
-                    or not self._digest(entry.get("payload_sha256"))
                     or not self._digest(entry.get("message_key"))
-                    or not self._digest(entry.get("text_sha256"))
                     or entry.get("state") not in ("dispatching", "delivered", "uncertain")
                     or not isinstance(entry.get("instruction_id"), str)):
                 raise ValueError("Lark event state is malformed")
         for key, entry in value["messages"].items():
             if (not self._digest(key) or not isinstance(entry, dict)
-                    or not self._digest(entry.get("payload_sha256"))
                     or entry.get("event_key") not in value["events"]):
                 raise ValueError("Lark message receipt is malformed")
         return value
@@ -87,14 +83,12 @@ class LarkThreadStore:
                             retention_fence=getattr(retention, "fence", None))
 
     def prepare_notification(self, fingerprint, payload_sha256, *, created_at=None, thread_id=None):
-        if not self._digest(fingerprint) or not self._digest(payload_sha256):
+        if not self._digest(fingerprint):
             raise ValueError("Lark notification fingerprint is invalid")
         journal = self.journal
         with journal.transaction() as db:
             previous = journal.get(db, "notifications", fingerprint)
             if previous is not None:
-                if previous["payload_sha256"] != payload_sha256:
-                    raise LarkTransportError("lark_notification_id_collision")
                 if previous["state"] != "sent":
                     raise LarkTransportError("lark_notification_outcome_uncertain")
                 return dict(previous)
@@ -112,7 +106,7 @@ class LarkThreadStore:
                 original = epoch(created_at)
                 if original is None or original > current or current-original >= TTL_SECONDS:
                     raise LarkTransportError("lark_notification_ticket_retired")
-            entry = dict(payload_sha256=payload_sha256, state="uncertain", created_at=birth)
+            entry = dict(state="uncertain", created_at=birth)
             if thread_id is not None:
                 import uuid
                 if str(uuid.UUID(thread_id)) != thread_id:
@@ -187,13 +181,14 @@ class LarkThreadStore:
             previous = journal.get(db, "events", event_digest)
             message = journal.get(db, "messages", message_digest)
             if previous is not None:
-                if previous["payload_sha256"] != payload_sha256 or previous["message_key"] != message_digest:
+                if previous["message_key"] != message_digest or previous["thread_key"] != ticket:
                     raise LarkTransportError("lark_event_id_collision")
                 return False, previous.get("delivery_status")
             if message is not None:
-                if message["payload_sha256"] != payload_sha256:
+                original = journal.get(db, "events", message["event_key"])
+                if original.get("thread_key") != ticket:
                     raise LarkTransportError("lark_message_id_collision")
-                return False, journal.get(db, "events", message["event_key"]).get("delivery_status")
+                return False, original.get("delivery_status")
             if admission is not None:
                 active = db.execute(
                     "SELECT 1 FROM records WHERE namespace=? AND kind='threads' AND key=? AND active=1",
@@ -204,11 +199,10 @@ class LarkThreadStore:
                     return False, "unauthorized"
             if not journal.claim(db, ticket):
                 return False, "ticket_closed"
-            journal.put(db, "events", event_digest, dict(payload_sha256=payload_sha256,
-                message_key=message_digest, thread_key=ticket, instruction_id=instruction_id,
-                text_sha256=sha256_text(text), text_chars=len(text), state="dispatching",
+            journal.put(db, "events", event_digest, dict(message_key=message_digest, thread_key=ticket, instruction_id=instruction_id,
+                text_chars=len(text), state="dispatching",
                 delivery_status=None, created_at=utc_now(), error_sha256=None))
-            journal.put(db, "messages", message_digest, dict(event_key=event_digest, payload_sha256=payload_sha256))
+            journal.put(db, "messages", message_digest, dict(event_key=event_digest))
         return True, None
 
     def finish_reply(self, event_key, *, state_value, delivery_status, error_sha256=None):

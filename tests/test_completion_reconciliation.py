@@ -165,7 +165,7 @@ def test_symlinked_evidence_is_refused(existing, linked):
     assert event_row(harness.store.journal.database, args["event_key"]) == original_event
 
 
-@pytest.mark.parametrize("mismatch", ["thread", "instruction", "prompt", "queue", "baseline", "proof-thread"])
+@pytest.mark.parametrize("mismatch", ["thread", "instruction", "queue", "baseline", "proof-thread"])
 def test_exact_immutable_native_proof_is_required(existing, mismatch):
     first, harness, args, _ = existing
     journal, key = harness.store.journal, sha256_text(args["event_key"])
@@ -173,7 +173,6 @@ def test_exact_immutable_native_proof_is_required(existing, mismatch):
         proof = journal.get(db, "relay_native_receipts", key)
         field, value = {"thread": ("thread_id", "22222222-2222-4222-8222-222222222222"),
             "instruction": ("instruction_id", "slackbot:" + "a" * 40),
-            "prompt": ("prompt_sha256", "f" * 64),
             "queue": ("queue_message_id", "22222222-2222-4222-8222-222222222222"),
             "baseline": ("rollout_baseline_offset", 1),
             "proof-thread": ("thread_id", "22222222-2222-4222-8222-222222222222")}[mismatch]
@@ -191,6 +190,22 @@ def test_exact_immutable_native_proof_is_required(existing, mismatch):
     assert reconcile_existing_native_completions(first.store)["completed"] == 0
     assert event_row(journal.database, args["event_key"]) == original
     assert first.handoff_safe()  # Refused proof does not gate independent work.
+
+
+@pytest.mark.parametrize("digest", [None, "different legacy metadata"])
+def test_legacy_content_metadata_does_not_veto_original_completion(existing, digest):
+    first, harness, args, _ = existing
+    journal, key = harness.store.journal, sha256_text(args["event_key"])
+    with journal.transaction() as db:
+        proof = journal.get(db, "relay_native_receipts", key)
+        proof["receipt"]["prompt_sha256"] = digest
+        proof["progress"]["receipt_sha256"] = "retained legacy metadata"
+        journal.put(db, "relay_native_receipts", key, proof)
+    assert reconcile_existing_native_completions(first.store)["completed"] == 1
+    entry = json.loads(event_row(journal.database, args["event_key"])[3])
+    assert entry["native_completed"] is True
+    assert "native_completion_receipt_sha256" not in entry
+    assert harness.store.claim_reply(**args) == (False, "enqueued")
 
 
 @pytest.mark.parametrize("problem", ["queued", "queue-missing", "wrong-turn", "incomplete", "after-terminal", "replaced"])

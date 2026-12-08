@@ -305,7 +305,7 @@ def test_export_contains_latest_receipts_not_only_original_snapshot(tmp_path):
     result = storage.export_legacy(tmp_path)
     assert result["status"] == "exported" and result["receipt_count"] == 3
     assert json.loads(path.read_text()) == {"schema_version": 1, "events": complete}
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == result["receipt_sha256"]
+    assert result.get("receipt_sha256") is None  # Content checksums no longer gate runtime receipts.
     assert rows(tmp_path) == complete
     assert any(p.read_bytes() == original for p in path.parent.glob(path.name + ".backup-*"))
     # An older sender's legitimate new events are retained on re-upgrade.

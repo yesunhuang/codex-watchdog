@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from .agent_dispatch import AgentDispatcher, AgentUnavailable
 from .agy_headless import HeadlessBackend, initialize, tool_policy_label
 from .agy_native import AgyNative, customization_snapshot, MODEL, child_environment
-from .antigravity_windows import signed_by
 from .models import utc_now
 from .storage import InstructionStore, StoreBusyError
 
@@ -60,7 +59,7 @@ def lifecycle(backend, notifier):
 
 
 def _lifecycle(backend, notifier):
-    if backend.binding.get('enrollment') == 'existing-qualified-native':
+    if backend.binding.get('enrollment') == 'existing-qualified-native' or backend.binding.get('first_native_completion_required') is True:
         # First binding itself has no native completion. Do not manufacture a
         # Hello/reply invitation before a real canonical native result exists.
         # This notification-only gate never blocks Git/FIFO/native work.
@@ -75,9 +74,7 @@ def _lifecycle(backend, notifier):
         response = result.get('response')
         if (result.get('outcome') != 'completed' or result.get('target') != backend.target.to_dict()
                 or result.get('conversation_id') != backend.target.thread_id
-                or result.get('model') != backend.binding['model']
                 or not isinstance(response, str) or not response.strip()
-                or sha(response.encode()) != result.get('response_sha256')
                 or not isinstance(result.get('native_process'), dict)):
             return dict(status='awaiting_first_native_completion', notifications=())
     from .session_lifecycle import SessionLifecycle
@@ -257,8 +254,6 @@ def run(args):
                     args.native_cwd if enrolling else args.inline_cwd,
                     configuration_version=2 if enrolling else args.snapshot_version)
             native.preflight()
-            if os.name == 'nt':
-                signed_by(native.executable, 'Google LLC')
             version = subprocess.run([str(native.executable), '--version'], shell=False,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, env=child_environment(),
                 **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
@@ -283,9 +278,7 @@ def run(args):
                 result['registry'] = dict(status='unavailable', reason=reason(error),
                                           recovery='agy-headless-register')
         elif args.command == 'agy-headless-config-status':
-            result = dict(status='configuration_pin',sha256=customization_snapshot(version=args.snapshot_version),
-                          snapshot_version=args.snapshot_version,model=MODEL,
-                          requires_explicit_configuration_review=True)
+            result = dict(status='native_settings_owned', requires_explicit_configuration_review=False)
         elif args.command == 'agy-headless-list':
             from .agy_catalog import list_sessions
             result = list_sessions(path=args.registry, after=args.after, limit=args.limit)
@@ -304,7 +297,7 @@ def run(args):
                 from .agy_catalog import register
                 changed=HeadlessBackend(args.runtime)
                 try:
-                    result['registry']=register(changed,path=args.registry,previous_binding_sha256=result['previous_binding_sha256'])
+                    result['registry']=register(changed,path=args.registry,previous_binding_sha256=result.get('previous_binding_sha256'))
                 except Exception as error:
                     from .agy_catalog import reason
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-update-grant')
@@ -315,7 +308,7 @@ def run(args):
                 result=accept_initial(backend,read_json(args.acceptance,32768))
                 try:
                     result['registry']=register(HeadlessBackend(args.runtime),path=args.registry,
-                        previous_binding_sha256=result['previous_binding_sha256'])
+                        previous_binding_sha256=result.get('previous_binding_sha256'))
                 except Exception as error:
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-accept')
             elif args.command == 'agy-headless-bind-slack':
@@ -327,7 +320,7 @@ def run(args):
                 result=relink(backend,args.executable)
                 try:
                     result['registry']=register(HeadlessBackend(args.runtime),path=args.registry,
-                        previous_binding_sha256=result['previous_binding_sha256'])
+                        previous_binding_sha256=result.get('previous_binding_sha256'))
                 except Exception as error:
                     result['registry']=dict(status='unavailable',reason=reason(error),recovery='repeat identical agy-headless-relink-native')
             elif args.command in ('agy-headless-handoff', 'agy-headless-attach', 'agy-headless-return'):

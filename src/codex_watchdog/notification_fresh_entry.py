@@ -10,10 +10,11 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+import uuid
 
 from .messaging_profile import write_new
 from .notification_receipt_retention import (FRESH_ORIGIN, FiniteReceipts, NAMES,
-    PROVIDERS, TTL, RetentionError, _json, _safe, _schema, _sha, _subject, _time, context)
+    PROVIDERS, TTL, RetentionError, _json, _safe, _schema, _subject, _time, context)
 from .notification_root_retention import INTENT, READY, RETIRED, read_notification_root
 from .observer_receipt_scopes import prepare_observer_scopes
 
@@ -74,10 +75,9 @@ def ensure_fresh_notification_entry(runtime, receipt_context, *, clock=time.time
     empty = dict(rows=[], marker={}, actual_marker=None, metadata=None)
     plan = dict(schema_version=1, origin=FRESH_ORIGIN, born=0.0, scopes=scopes,
                 retained={family: [] for family in PROVIDERS},
-                request_sha256=_sha(dict(scopes=scopes, contexts={}, pins=[])),
-                source_sha256={family: _sha(empty) for family in PROVIDERS},
+                request_ids=dict(scopes=[list(v) for v in scopes], events=[], pins=[]),
                 dual_marker={}, rollback_policy='forward_recovery_only_no_old_sender')
-    plan['plan_sha256'] = _sha(plan)
+    plan['plan_sha256'] = str(uuid.uuid4())
     # This exclusive creation, not a listing/stat of an existing namespace,
     # establishes freshness. Failure leaves visible state for offline recovery.
     directory.mkdir(mode=0o700)
@@ -92,6 +92,5 @@ def ensure_fresh_notification_entry(runtime, receipt_context, *, clock=time.time
     ready = dict(schema_version=1, storage='finite_notification_root_v1', state='ready',
         origin=FRESH_ORIGIN, floor=0.0, plan_sha256=plan['plan_sha256'], relay=None,
         rollback_policy='forward_recovery_only_no_old_sender')
-    ready['ready_sha256'] = _sha(ready)
     _write_new(directory / READY, ready)
     return dict(status='initialized', plan_sha256=plan['plan_sha256'], floor=0.0)

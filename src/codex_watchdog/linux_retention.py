@@ -1,7 +1,6 @@
 """Compose retention with the already admitted Linux actor and shared fence."""
 from contextlib import contextmanager, nullcontext
 import os
-import hashlib
 import threading
 
 from .control_context import current_control, current_effect
@@ -71,8 +70,7 @@ def prepare_linux_retention(item):
                 sources={p:authority.runtime/p/"reply-tickets.sqlite3" for p in providers},
                 inflight_reader=reader, sender_fence=nullcontext, clock=native.clock)
         except Exception as error:
-            result = dict(status="cold_preparation_refused", reason=type(error).__name__,
-                          error_sha256=hashlib.sha256(str(error).encode()).hexdigest())
+            result = dict(status="cold_preparation_refused", reason=type(error).__name__)
         item["retention_preparation"] = result
         if result["status"] not in ("migrated", "already_migrated"):
             return result

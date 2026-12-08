@@ -131,6 +131,5 @@ def installation_result(status: str, path: Path, rendered: str) -> Dict:
     return {
         "status": status,
         "path": str(path),
-        "sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
         "trust": "manual_review_required",
     }

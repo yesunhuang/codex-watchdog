@@ -102,7 +102,8 @@ def test_headless_duplicate_changed_route_and_foreign_principal_preserve_state(b
     before=raw_route(store,backend.target)
     assert receiver.handle_message(request).duplicate
     changed=dict(request,text='bind <#C88888888>')
-    assert receiver.handle_message(changed).status=='rejected_state_or_collision'
+    assert receiver.handle_message(changed).duplicate
+    assert raw_route(store,backend.target)==before
     ticket(store,backend.target,30,DEST)
     assert receiver.handle_message(event(31,30,channel=DEST,user='U00000002',text='unbind')).status=='ignored_unauthorized'
     assert raw_route(store,backend.target)==before and backend.queue.summary()=={}

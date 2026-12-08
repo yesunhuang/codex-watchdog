@@ -5,7 +5,6 @@ supplies proven current in-flight pins; historical uncertainty alone is not a
 live owner, an immortal receipt, or a reason to replay an action.
 """
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import time
@@ -223,7 +222,7 @@ def migrate(journal, *, protected_keys=()):
                 raise ValueError("recent_state_legacy_schema_invalid")
             compact=journal.path.with_name(journal.path.name+".legacy-current-v1.json")
             header={key:value for key,value in legacy.items() if key not in ("threads","events","messages","notifications")}
-            recovery=dict(schema_version=1,source_sha256=hashlib.sha256(original).hexdigest(),legacy_header=header)
+            recovery=dict(schema_version=1,legacy_header=header)
             if compact.exists():
                 if json.loads(compact.read_bytes())!=recovery:
                     raise ValueError("recent_state_legacy_backup_changed")
@@ -367,7 +366,7 @@ def _import_legacy_namespace(journal,db):
         retained.sort(key=lambda entry:(entry[0],entry[1]),reverse=True)
         selected.extend((kind,key,value) for _,key,value in retained[:RECENT_LIMIT])
     header={key:value for key,value in legacy.items() if key not in ('threads','events','messages','notifications')}
-    recovery=dict(schema_version=1,source_sha256=hashlib.sha256(original).hexdigest(),legacy_header=header,
+    recovery=dict(schema_version=1,legacy_header=header,
         protected_recent=selected,rollback_policy='forward_recovery_only')
     backup=journal.path.with_name(journal.path.name+'.legacy-current-v1.json')
     raw=(json.dumps(recovery,sort_keys=True)+'\n').encode()

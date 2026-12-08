@@ -3,7 +3,6 @@
 Only a live, explicitly bound Windows extension callback may create a current
 span. No executable ticket, native continuation or original-GUI wake is exposed.
 """
-import hashlib
 import json
 import math
 import os
@@ -89,8 +88,9 @@ def binding_path(runtime, conversation):
 
 def load_binding(path, *, private=private_path):
     value = read_json(path, 32768, private=private)
-    require(set(value) == {'schema_version','agent_kind','generation','conversation_id',
-        'workspace','runtime','model','transcript','native','hook_file','hook_sha256'}, 'binding_schema')
+    required = {'schema_version','agent_kind','generation','conversation_id',
+        'workspace','runtime','model','transcript','native','hook_file'}
+    require(required <= set(value) <= required | {'hook_sha256'}, 'binding_schema')
     require(type(value['schema_version']) is int and value['schema_version'] == 1 and
         value['agent_kind'] == KIND and value['model'] == MODEL, 'binding_schema')
     exact_uuid(value['generation']); exact_uuid(value['conversation_id'])
@@ -102,7 +102,6 @@ def load_binding(path, *, private=private_path):
     require(Path(value['transcript']) == expected, 'original_extension_transcript_only')
     hook = safe_path(value['hook_file'])
     require(hook.stat().st_size <= 65536 and private(hook) and private(hook.parent), 'hook_file_acl_or_budget')
-    require(sha(hook.read_bytes()) == value['hook_sha256'], 'installed_hook_changed')
     return value
 
 
@@ -153,7 +152,7 @@ def install(runtime, workspace, conversation, *, hwnd, renderer_pid, host_pid, b
         conversation_id=conversation, workspace=str(workspace), runtime=str(runtime), model=MODEL,
         transcript=str(Path.home()/'.gemini/antigravity/brain'/conversation/
             '.system_generated/logs/transcript_full.jsonl'), native=native,
-        hook_file=str(hook), hook_sha256=sha(hook_bytes))
+        hook_file=str(hook))
     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     require(private(target.parent), 'observer_runtime_acl')
     with FileLock(target.parent / 'binding-install.lock'):
@@ -164,7 +163,7 @@ def install(runtime, workspace, conversation, *, hwnd, renderer_pid, host_pid, b
             with backup.open('xb') as stream:
                 stream.write(previous); stream.flush(); os.fsync(stream.fileno())
         InstructionStore._atomic_json(target, value)
-        # Same deterministic JSON encoding as the hash pinned above.
+        # Preserve the reviewed merged hook bytes.
         temporary = hook.with_name('.watchdog-' + value['generation'] + '.tmp')
         with temporary.open('xb') as stream:
             stream.write(hook_bytes); stream.flush(); os.fsync(stream.fileno())
@@ -201,32 +200,31 @@ def validate_state(state, binding):
         type(state['schema_version']) is int and state['schema_version'] == 1 and
         state['generation'] == binding['generation'] and type(state['cursor']) is dict and
         type(state['completions']) is list and len(state['completions']) <= 4, 'cursor_schema')
-    digest = lambda v: isinstance(v,str) and len(v)==64 and all(c in '0123456789abcdef' for c in v)
     number = lambda v: type(v) in (int,float) and math.isfinite(v) and v >= 0
     cursor = state['cursor']
     if cursor:
-        require(set(cursor) == {'file_identity','offset','last_user_index','user_content_sha256',
-            'prompt_sha256','source_born','pending'} and type(cursor['file_identity']) is list and
-            len(cursor['file_identity']) == 2 and all(type(v) is int and v >= 0 for v in cursor['file_identity'])
-            and type(cursor['offset']) is int and cursor['offset'] >= 0 and
-            type(cursor['last_user_index']) is int and cursor['last_user_index'] >= 0 and
-            type(cursor['pending']) is bool and number(cursor['source_born']) and
-            digest(cursor['user_content_sha256']) and digest(cursor['prompt_sha256']), 'cursor_record_schema')
+        required = {'file_identity','offset','last_user_index','source_born','pending'}
+        require(required <= set(cursor) <= required | {'user_content_sha256','prompt_sha256'}
+            and type(cursor['file_identity']) is list and len(cursor['file_identity']) == 2
+            and all(type(v) is int and v >= 0 for v in cursor['file_identity'])
+            and type(cursor['offset']) is int and cursor['offset'] >= 0
+            and type(cursor['last_user_index']) is int and cursor['last_user_index'] >= 0
+            and type(cursor['pending']) is bool and number(cursor['source_born']), 'cursor_record_schema')
+    required = {'schema_version','agent_kind','correlation_kind','conversation_id',
+        'effect_fingerprint','source_born','observed_at','response','response_bytes',
+        'native_turn_id','native_event_id','executable_reply_ticket','native_control','native_writer_exclusive'}
     for item in state['completions']:
-        require(type(item) is dict and set(item) == {'schema_version','agent_kind','correlation_kind',
-            'conversation_id','effect_fingerprint','source_born','observed_at','response','response_sha256',
-            'response_bytes','span_sha256','native_turn_id','native_event_id','executable_reply_ticket',
-            'native_control','native_writer_exclusive'}, 'completion_schema')
-        require(type(item['schema_version']) is int and item['schema_version'] == 1 and
-            item['agent_kind'] == KIND and item['conversation_id'] == binding['conversation_id'] and
-            item['correlation_kind'] == 'authenticated_callback_transcript_span' and
-            item['native_turn_id'] is None and item['native_event_id'] is None and
-            all(item[k] is False for k in ('executable_reply_ticket','native_control','native_writer_exclusive'))
-            and number(item['source_born']) and number(item['observed_at']) and digest(item['span_sha256']) and
-            item['effect_fingerprint'] == sha((binding['conversation_id'] + '\n' + item['span_sha256']).encode()) and
-            isinstance(item['response'], str) and type(item['response_bytes']) is int and
-            len(item['response'].encode()) == item['response_bytes'] <= 65536 and
-            sha(item['response'].encode()) == item['response_sha256'], 'completion_integrity')
+        require(type(item) is dict and required <= set(item) <= required | {'response_sha256','span_sha256'},
+                'completion_schema')
+        require(type(item['schema_version']) is int and item['schema_version'] == 1
+            and item['agent_kind'] == KIND and item['conversation_id'] == binding['conversation_id']
+            and item['correlation_kind'] == 'authenticated_callback_transcript_span'
+            and item['native_turn_id'] is None and item['native_event_id'] is None
+            and all(item[k] is False for k in ('executable_reply_ticket','native_control','native_writer_exclusive'))
+            and number(item['source_born']) and number(item['observed_at'])
+            and isinstance(item['effect_fingerprint'],str) and 0 < len(item['effect_fingerprint']) <= 512
+            and isinstance(item['response'],str) and type(item['response_bytes']) is int
+            and len(item['response'].encode()) == item['response_bytes'] <= 65536, 'completion_identity')
 
 
 def observe(path, data, *, reader=None, private=private_path, callback_pid=None, now=None):

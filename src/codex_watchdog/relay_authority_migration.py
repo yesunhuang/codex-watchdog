@@ -8,7 +8,6 @@ state are deliberately outside this module.
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
-import hashlib
 import json
 import math
 import os
@@ -158,10 +157,6 @@ def _row(value):
     for field in ("fingerprint", "thread_id", "created_at"):
         if result[field] is not None and not isinstance(result[field], str):
             raise ValueError(_INVALID)
-    if (result["fingerprint"] is not None
-            and (len(result["fingerprint"]) != 64
-                 or any(c not in "0123456789abcdef" for c in result["fingerprint"]))):
-        raise ValueError(_INVALID)
     if result["thread_id"] is not None:
         _uuid(result["thread_id"])
     if result["kind"] in ("bind_challenges", "bind_operations"):
@@ -184,7 +179,7 @@ def _row(value):
                 or set(body) != {"schema_version", "relay_authority_quarantine", "variant_sha256"}
                 or type(body.get("schema_version")) is not int or body["schema_version"] != 3
                 or not isinstance(variants, list) or not variants
-                or any(not _cursor_digest(value) for value in variants)
+                or any(not isinstance(value,str) or not value or len(value)>512 for value in variants)
                 or variants != sorted(set(variants))
                 or result["kind"] == "threads" and result["thread_id"] is None):
             raise ValueError(_INVALID)
@@ -199,6 +194,11 @@ def _row(value):
                 or body.get("event_fingerprint") != result["fingerprint"]
                 or body.get("created_at") != result["created_at"]):
             raise ValueError(_INVALID)
+    if result['kind'] in ('events','messages','notifications','slack_bot_requests',
+            'slack_bot_receipts','route_commands','route_messages'):
+        # Original source snapshots retain historical diagnostics; current merge authority uses real IDs.
+        for field in ('payload_sha256','text_sha256','text_hash','error_sha256'):
+            body.pop(field,None)
     result["value"] = _json(body)
     return result
 
@@ -340,7 +340,6 @@ def _route_metadata_merge(copies, groups):
             physical = groups.get((namespace, "route_messages", physical_key), [])
             if any(_load(entry["value"]).get("command_key") == key
                    and _load(entry["value"]).get("schema_version") == 1
-                   and _cursor_digest(_load(entry["value"]).get("payload_sha256"))
                    for entry in physical):
                 proved = True
     if not proved:
@@ -354,28 +353,30 @@ def _route_metadata_merge(copies, groups):
 
 def _historic_quarantine(copies):
     identity = copies[0]
-    digests, variants, sessions = set(), {}, set()
+    identifiers, variants, sessions = set(), [], set()
     for row in copies:
-        value = _load(row["value"])
-        if row["thread_id"] is not None:
-            sessions.add(_uuid(row["thread_id"]))
+        value = _load(row['value'])
+        if row['thread_id'] is not None:
+            sessions.add(_uuid(row['thread_id']))
         if _quarantined(value):
-            digests.update(value["variant_sha256"])
+            identifiers.update(value['variant_sha256'])  # Inert legacy variant identifiers.
         else:
-            digest = hashlib.sha256(_json(row).encode("utf-8")).hexdigest()
-            digests.add(digest)
-            variants[digest] = row
-            target = value.get("target")
-            if isinstance(target, dict) and target.get("thread_id") is not None:
-                sessions.add(_uuid(target["thread_id"]))
-    if len(sessions) > 1 or identity["kind"] == "threads" and len(sessions) != 1:
+            if row not in variants:
+                variants.append(row)
+            target = value.get('target')
+            if isinstance(target, dict) and target.get('thread_id') is not None:
+                sessions.add(_uuid(target['thread_id']))
+    if len(sessions)>1 or identity['kind']=='threads' and len(sessions)!=1:
         raise ValueError(_CONFLICT)
-    marker = dict(schema_version=3, relay_authority_quarantine=True, variant_sha256=sorted(digests))
-    projection = dict(identity, value=_json(marker), active=0, fingerprint=None,
-                      thread_id=next(iter(sessions)) if sessions else None, created_at=None)
-    audit = dict(namespace=identity["namespace"], kind=identity["kind"], key=identity["key"],
-                 variant_sha256=sorted(digests), variants=[variants[digest] for digest in sorted(variants)])
-    return projection, audit
+    variants.sort(key=_json)
+    identifiers.update('variant-'+str(i) for i in range(len(variants)))
+    marker = dict(schema_version=3, relay_authority_quarantine=True, variant_sha256=sorted(identifiers))
+    projection = dict(identity,value=_json(marker),active=0,fingerprint=None,
+        thread_id=next(iter(sessions)) if sessions else None,created_at=None)
+    audit = dict(namespace=identity['namespace'],kind=identity['kind'],key=identity['key'],
+        variant_sha256=sorted(identifiers),variants=variants)
+    return projection,audit
+
 
 
 def merge_records_with_quarantine(sources):
@@ -527,12 +528,13 @@ def _validate_snapshot(snapshot):
 
 
 def snapshot_digest(snapshot):
-    """Digest the full logical state, including recent metadata and pins."""
+    """Compatibility validator; snapshots no longer have content attestations."""
     try:
-        value = _validate_snapshot(snapshot)
-        return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+        _validate_snapshot(snapshot)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError(_SNAPSHOT_INVALID) from None
+    return None
+
 
 
 def read_authority_snapshot(database):
@@ -599,19 +601,9 @@ def read_authority_snapshot(database):
 
 
 def read_snapshot(database):
-    """Compatibility read/checksum API; schema3 import needs the structured API.
-
-    The schema3 checksum includes all persistent metadata even though this
-    legacy return shape exposes rows only. A flat importer must refuse schema3.
-    """
     value = read_authority_snapshot(database)
-    if value["source_schema"] == 2:
-        # Established legacy checksum identities predate retained tie ordering.
-        legacy = dict(schema_version=2, namespaces=value["namespaces"], rows=value["records"])
-        digest = hashlib.sha256(_json(legacy).encode("utf-8")).hexdigest()
-    else:
-        digest = snapshot_digest(value)
-    return value["records"], digest
+    return value['records'], None
+
 
 
 def write_authority_snapshot(database, snapshot):
@@ -626,7 +618,7 @@ def write_authority_snapshot(database, snapshot):
     digest = snapshot_digest(value)
     path = _snapshot_path(database)
     if path.exists():
-        if snapshot_digest(read_authority_snapshot(path)) != digest:
+        if _validate_snapshot(read_authority_snapshot(path)) != value:
             raise ValueError("relay_authority_snapshot_destination_exists")
         return digest
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -660,14 +652,14 @@ def write_authority_snapshot(database, snapshot):
                                [[row[key] for key in _BOUNDARY_FIELDS] for row in value["current_boundaries"]])
             db.execute("PRAGMA user_version=" + str(value["source_schema"]))
             db.commit()
-        if snapshot_digest(read_authority_snapshot(temporary)) != digest:
+        if _validate_snapshot(read_authority_snapshot(temporary)) != value:
             raise ValueError(_SNAPSHOT_INVALID)
         with temporary.open("r+b") as stream:
             os.fsync(stream.fileno())
         try:
             os.link(temporary, path)
         except FileExistsError:
-            if snapshot_digest(read_authority_snapshot(path)) != digest:
+            if _validate_snapshot(read_authority_snapshot(path)) != value:
                 raise ValueError("relay_authority_snapshot_destination_exists") from None
         return digest
     finally:
@@ -724,7 +716,6 @@ def _lark_parent(value):
             or not valid_id(pending.get("message_id"), "om")
             or type(pending.get("create_time")) is not int
             or pending["create_time"] < value["after_ms"]
-            or not _cursor_digest(pending.get("sha256"))
             or (pending["create_time"] == value["after_ms"]
                 and pending["message_id"] in value["seen_ids"])):
         raise ValueError(_CURSOR_INVALID)
@@ -744,11 +735,11 @@ def _merge_lark_parent(copies):
     pending_copies = [value["pending"] for value in copies if value["pending"] is not None]
     pending = None
     if pending_copies:
-        identities = {(value["message_id"], value["create_time"], value["sha256"])
+        identities = {(value["message_id"], value["create_time"])
                       for value in pending_copies}
         if len(identities) != 1:
             raise ValueError(_CURSOR_CONFLICT)
-        candidate = _cursor_extra(pending_copies, set())
+        candidate = _cursor_extra(pending_copies, {'sha256'})
         # A confirmed later high-water is never rewound to an older pending
         # observation. A pending item already covered by that high-water stays
         # retired; no replacement admission or backfill is synthesized here.

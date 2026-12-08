@@ -211,13 +211,19 @@ def test_effect_receipts_deduplicate_across_handoff_and_restart(control, kind):
     action = lambda: effects.append(kind)
     first = store.once(local, kind, "event-one", "sha-one", action)
     assert first["state"] == "completed" and first["duplicate"] is False
+    assert "fingerprint" not in first
+    assert first["epoch"] == local["epoch"] and first["instance"] == local["instance"]
+    path = store.effect_path(kind, "event-one")
+    legacy = dict(json.loads(path.read_text()), fingerprint="old-content-digest")
+    control_atomic_json(path, legacy)
+    original = path.read_bytes()
     store.detach(local)
     remote = store.claim_remote("remote-one", "remote-host", "absent")
     second = store.once(remote, kind, "event-one", "sha-one", action)
     assert second["duplicate"] is True
     assert effects == [kind]
-    with pytest.raises(ControlError, match="id_collision"):
-        store.once(remote, kind, "event-one", "sha-different", action)
+    assert store.once(remote, kind, "event-one", "sha-different", action)["duplicate"]
+    assert path.read_bytes() == original and effects == [kind]
 
 
 def test_uncertain_send_is_never_replayed_by_a_replacement_owner(control):
@@ -231,11 +237,16 @@ def test_uncertain_send_is_never_replayed_by_a_replacement_owner(control):
 
     with pytest.raises(OSError):
         store.once(token, "notification", "one", "sha", interrupted)
+    path = store.effect_path("notification", "one")
+    legacy = json.loads(path.read_text())
+    legacy["fingerprint"] = "old-uncertain-content-digest"
+    control_atomic_json(path, legacy)
+    original = path.read_bytes()
     now[0] += 31
     replacement = store.claim_remote("remote-restarted", "remote-host", "absent")
-    receipt = store.once(replacement, "notification", "one", "sha", interrupted)
+    receipt = store.once(replacement, "notification", "one", "changed-content", interrupted)
     assert receipt["state"] == "uncertain" and receipt["duplicate"]
-    assert effects == ["sent"]
+    assert effects == ["sent"] and path.read_bytes() == original
 
 
 def test_external_action_claim_survives_without_blocking_distinct_owner_after_reboot(control):

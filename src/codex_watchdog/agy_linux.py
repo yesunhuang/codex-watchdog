@@ -1,11 +1,10 @@
 """Bounded read-only Linux proof of an exact existing CLI presence holder.
 
-The caller supplies a reviewed executable digest and exact workspace. This
+The caller supplies the native executable path and exact workspace. This
 reader neither authenticates a vendor nor grants execution. It reads no agent
 history, model catalog, configuration, environment or conversation content.
 """
 from contextlib import contextmanager
-import hashlib
 import os
 from pathlib import Path
 import socket
@@ -99,23 +98,8 @@ class ProcReader:
         return _read(Path('/proc/locks'), LOCK_BYTES)
 
     def digest(self, path):
-        before = self.metadata(path, tool=True)
-        if not 0 < before[5] <= IMAGE_BYTES:
-            _refuse('image_budget')
-        digest = hashlib.sha256()
-        with Path(path).open('rb') as stream:
-            total = 0
-            while True:
-                block = stream.read(1048576)
-                if not block:
-                    break
-                total += len(block)
-                if total > before[5]:
-                    _refuse('image_changed')
-                digest.update(block)
-        if total != before[5] or self.metadata(path, tool=True) != before:
-            _refuse('image_changed')
-        return digest.hexdigest()
+        """Legacy adapter API: executable content is not an authority pin."""
+        return None
 
     def process(self, pid):
         if type(pid) is not int or not 0 < pid < 2**31:
@@ -176,7 +160,7 @@ class ProcReader:
         return (info.st_dev, info.st_ino, info.st_uid, link)
 
 
-def current_owner(session, *, executable, cwd, expected_sha256, expected_process=None,
+def current_owner(session, *, executable, cwd, expected_sha256=None, expected_process=None,
                   home=None, reader=None):
     """Proof for a *live* writer; absence/refusal never authorizes a managed turn.
 
@@ -186,9 +170,6 @@ def current_owner(session, *, executable, cwd, expected_sha256, expected_process
     try:
         if not isinstance(session, str) or str(uuid.UUID(session)) != session:
             _refuse('exact_session_required')
-        if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
-                or any(c not in '0123456789abcdef' for c in expected_sha256)):
-            _refuse('reviewed_executable_pin_required')
         reader = reader or ProcReader()
         executable, cwd = Path(executable), Path(cwd)
         root = Path.home() if home is None else Path(home)
@@ -197,7 +178,7 @@ def current_owner(session, *, executable, cwd, expected_sha256, expected_process
         resource_before = reader.metadata(resource)
         image_before = reader.metadata(executable, tool=True)
         cwd_before = reader.metadata(cwd, directory=True)
-        if resource_before[5] != 0 or reader.digest(executable) != expected_sha256:
+        if resource_before[5] != 0:
             _refuse('resource_or_image_changed')
         with reader.open_presence(resource) as opened:
             if opened != resource_before:
@@ -216,7 +197,7 @@ def current_owner(session, *, executable, cwd, expected_sha256, expected_process
                 _refuse('native_generation_changed')
         return dict(platform='linux', conversation_id=session, process=native['process'],
                     uid=reader.uid, host=reader.host, image=str(executable),
-                    executable_sha256=expected_sha256, native_cwd=str(cwd),
+                    native_cwd=str(cwd),
                     presence=dict(path=str(resource), device=opened[0], inode=opened[1]),
                     custody='live-native-writer', execution_authorized=False)
     except AgentUnavailable:
@@ -243,7 +224,7 @@ def authenticate_callback(
     workspace,
     executable,
     *,
-    expected_sha256,
+    expected_sha256=None,
     database=None,
     home=None,
     reader=None,
@@ -273,9 +254,6 @@ def authenticate_callback(
             _refuse('platform_unavailable')
         if not isinstance(session, str) or str(uuid.UUID(session)) != session:
             _refuse('exact_session_required')
-        if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
-                or any(c not in '0123456789abcdef' for c in expected_sha256)):
-            _refuse('reviewed_executable_pin_required')
         workspace, executable = safe_path(workspace), safe_path(executable)
         callback_pid = os.getpid() if callback_pid is None else callback_pid
         if type(callback_pid) is not int or not 0 < callback_pid < 2**31:
@@ -423,7 +401,6 @@ def authenticate_callback(
             native_writer=native_writer,
             native_cursor=native_cursor,
             workspace=before_workspace,
-            executable_sha256=expected_sha256,
             observed_at=time.time(),
             provenance='authenticated-native-statusline-observation-v1',
             effective_policy_authenticated=False,

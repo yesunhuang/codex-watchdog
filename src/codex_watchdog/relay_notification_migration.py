@@ -4,7 +4,7 @@ The caller fences every old sender before planning/applying. This helper never
 contacts a provider, chooses an execution node, or replays a notification.
 """
 from contextlib import closing
-import hashlib
+import uuid
 import json
 import os
 from pathlib import Path
@@ -25,12 +25,9 @@ def _payload(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _digest(value):
-    return hashlib.sha256(_payload(value)).hexdigest()
-
-
 def _fingerprint(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+    # Existing provider/event keys and legacy64hex IDs are opaque index keys.
+    return isinstance(value,str) and 0 < len(value) <= 512 and not any(ord(c)<32 for c in value)
 
 
 def _safe(path):
@@ -103,7 +100,7 @@ def _dual_rows(directory, marker):
                     for fingerprint, slack, lark in db.execute("SELECT fingerprint,slack,lark FROM receipts")}
             metadata = db.execute("SELECT * FROM metadata ORDER BY id").fetchall()
             if (len(metadata) != 1 or len(metadata[0]) < 6 or metadata[0][0] != 1
-                    or not _fingerprint(metadata[0][1]) or metadata[0][2] not in (0, 1)
+                    or metadata[0][2] not in (0, 1)
                     or metadata[0][3] not in (0, 1)):
                 raise RelayNotificationMigrationError("relay_notification_dual_database_invalid")
             try:
@@ -113,15 +110,9 @@ def _dual_rows(directory, marker):
             if (not isinstance(saved_marker, dict) or type(saved_marker.get("schema_version")) is not int
                     or saved_marker["schema_version"] != 2 or saved_marker.get("storage") != "dual-deliveries.sqlite3"):
                 raise RelayNotificationMigrationError("relay_notification_dual_database_invalid")
-            digest = hashlib.sha256()
-            # Offline only: include unknown tables/fields in the frozen-source
-            # discriminator as well as retaining them in the SQLite snapshot.
-            for statement in db.iterdump():
-                digest.update(statement.encode("utf-8"))
-                digest.update(b"\n")
     except sqlite3.Error:
         raise RelayNotificationMigrationError("relay_notification_dual_database_invalid") from None
-    return rows, digest.hexdigest()
+    return rows, None
 
 
 def _merge_dual(copies):
@@ -178,9 +169,9 @@ def _refuse_fallback_relocation(directory):
         raise RelayNotificationMigrationError("relay_notification_fallback_relocation_unsupported")
 
 
-def plan_notification_migration(source_runtimes):
+def plan_notification_migration(source_runtimes, *, plan_id=None):
     """Read-only plan; payload stays private, summary contains hashes/counts."""
-    sources, history, copies, marker_fields = [], {}, [], {}
+    sources, history, copies, marker_fields = [], [], [], {}
     for runtime in sorted({_runtime(path) for path in source_runtimes}, key=str):
         directory = runtime / "notifications"
         _safe(directory)
@@ -197,7 +188,7 @@ def plan_notification_migration(source_runtimes):
                         or not isinstance(entry.get("recorded_at"), str) or not entry["recorded_at"]):
                     raise RelayNotificationMigrationError("relay_notification_last_events_invalid")
                 item = dict(key=key, entry=entry)
-                history[_digest(item)] = item  # Preserve conflicting/unknown evidence, not just one latest row.
+                history.append(item)  # Existing source/key ordinal preserves evidence in linear work.
         rows, database_digest = _dual_rows(directory, marker)
         copies.append(rows)
         if marker is not None and marker.get("schema_version") == 2:
@@ -207,16 +198,15 @@ def plan_notification_migration(source_runtimes):
                 if key in marker_fields and marker_fields[key] != value:
                     raise RelayNotificationMigrationError("relay_notification_marker_field_conflict")
                 marker_fields[key] = value
-        sources.append(dict(runtime=str(runtime), last_events_sha256=_digest(state),
-                            dual_marker_sha256=_digest(marker), dual_database_sha256=database_digest))
+        sources.append(dict(runtime=str(runtime)))
     # Every imported event, including conflicting histories, stays in the
     # indexed union. Do not place node-wide historical session keys back into
     # the JSON state that the notifier reads on every new notification.
     merged = _merge_dual(copies)
-    result = dict(schema_version=1, sources=sources, history=[history[key] for key in sorted(history)],
+    result = dict(schema_version=1, sources=sources, history=history,
                   last_events=dict(schema_version=1, last_events={}), dual_events=merged,
                   dual_marker_fields=marker_fields)
-    result["plan_sha256"] = _digest(result)
+    result["plan_sha256"] = plan_id or uuid.uuid4().hex  # Legacy field is an operation ID.
     result["summary"] = dict(source_count=len(sources), history_count=len(history),
                              dual_count=len(merged), plan_sha256=result["plan_sha256"])
     return result
@@ -228,13 +218,13 @@ def apply_notification_migration(target_runtime, source_runtimes, *, expected_pl
     target = _runtime(target_runtime)
     directory = target / "notifications"
     _safe(directory)
-    plan = plan_notification_migration(source_runtimes)
+    plan = plan_notification_migration(source_runtimes, plan_id=expected_plan_sha256)
     if expected_plan_sha256 is not None and expected_plan_sha256 != plan["plan_sha256"]:
         raise RelayNotificationMigrationError("relay_notification_source_changed")
-    receipt = directory / "relay-migration.json"
+    receipt = directory / 'relay-migration.json'
     if receipt.exists():
-        validate_notification_migration(target, plan["plan_sha256"])
-        return dict(status="already_migrated", **plan["summary"])
+        previous = validate_notification_migration(target, expected_plan_sha256)
+        return dict(status='already_migrated', **previous)
     if directory.exists() and any(directory.iterdir()):
         raise RelayNotificationMigrationError("relay_notification_target_not_empty")
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -244,9 +234,9 @@ def apply_notification_migration(target_runtime, source_runtimes, *, expected_pl
         notification_dir.mkdir(mode=0o700)
         evidence = notification_dir / "source-evidence"
         evidence.mkdir(mode=0o700)
-        for source in plan["sources"]:
+        for source_index, source in enumerate(plan["sources"]):
             runtime = Path(source["runtime"])
-            destination = evidence / hashlib.sha256(str(runtime).encode()).hexdigest()
+            destination = evidence / ("source-"+str(source_index))
             destination.mkdir(mode=0o700)
             for name in ("last-events.json", "dual-deliveries.json"):
                 path = runtime / "notifications" / name
@@ -279,14 +269,15 @@ def apply_notification_migration(target_runtime, source_runtimes, *, expected_pl
             db.execute("PRAGMA synchronous=FULL")
             db.execute("CREATE TABLE history(fingerprint TEXT NOT NULL, evidence_sha256 TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.execute("CREATE INDEX notification_history_lookup ON history(fingerprint)")
-            for item in plan["history"]:
-                db.execute("INSERT INTO history VALUES(?,?,?)", (item["entry"]["fingerprint"], _digest(item), _payload(item).decode()))
+            for ordinal, item in enumerate(plan["history"]):
+                db.execute("INSERT INTO history VALUES(?,?,?)", (item["entry"]["fingerprint"], str(ordinal), _payload(item).decode()))
             db.execute("PRAGMA user_version=1")
             db.commit()
         history_database.chmod(0o600)
         InstructionStore._atomic_json(notification_dir / "relay-migration.json",
             dict(schema_version=1, state="ready", storage="relay_notification_history_v1", **plan["summary"]))
-        if plan_notification_migration(source_runtimes)["plan_sha256"] != plan["plan_sha256"]:
+        current = plan_notification_migration(source_runtimes, plan_id=plan["plan_sha256"])
+        if any(current[key] != plan[key] for key in ("sources","history","dual_events","dual_marker_fields")):
             raise RelayNotificationMigrationError("relay_notification_source_changed")
         _sync_tree(notification_dir)
         os.replace(notification_dir, directory)
@@ -380,7 +371,7 @@ def validate_notification_migration(runtime, expected_plan_sha256=None):
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise RelayNotificationMigrationError("relay_notification_dual_schema_invalid")
             meta = db.execute("SELECT source_sha256,source_present,activated,marker_value FROM metadata WHERE id=1").fetchone()
-            if (meta is None or not _fingerprint(meta[0]) or meta[1] not in (0, 1) or meta[2] != 1
+            if (meta is None or meta[1] not in (0, 1) or meta[2] != 1
                     or json.loads(meta[3]) != marker):
                 raise RelayNotificationMigrationError("relay_notification_dual_database_invalid")
             db.execute("SELECT fingerprint,slack,lark FROM receipts INDEXED BY sqlite_autoindex_receipts_1 "
@@ -407,3 +398,17 @@ def previous_notification(runtime, fingerprint, *, born=None):
     if not receipt.exists() and not database.exists():
         return False
     return _history_lookup(directory, fingerprint)
+
+
+def validate_notification_pristine(runtime, original_plan):
+    """Explicit cold rollback CAS against retained source state, without checksums."""
+    directory = _runtime(runtime)/'notifications'
+    if _json(directory/'last-events.json', unwrap_refusal=False) != original_plan['last_events']:
+        raise RelayNotificationMigrationError('relay_notification_runtime_changed')
+    current = _dual_rows(directory, _json(directory/'dual-deliveries.json', unwrap_refusal=False))[0]
+    if current != original_plan['dual_events']:
+        raise RelayNotificationMigrationError('relay_notification_runtime_changed')
+    with closing(sqlite3.connect((directory/'relay-migration-history.sqlite3').as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        values = [json.loads(row[0]) for row in db.execute('SELECT value FROM history')]
+    if sorted(values,key=lambda row:_payload(row)) != sorted(original_plan['history'],key=lambda row:_payload(row)):
+        raise RelayNotificationMigrationError('relay_notification_runtime_changed')

@@ -266,7 +266,7 @@ def control_mapping_backup(store, path, raw, now):
     """One managed bounded recovery artifact, rotated before replacement.
 
     The 256KiB backup bound covers base64 of the full compatible 128KiB source
-    plus scope/digest metadata. Unknown backup files are never overwritten.
+    plus scope metadata. Unknown backup files are never overwritten.
     Atomic visibility/temp-file fsync follows the existing platform primitive;
     no new cross-platform power-loss durability guarantee is claimed.
     """
@@ -287,13 +287,13 @@ def control_mapping_backup(store, path, raw, now):
             if (not isinstance(value, dict) or type(value.get("schema_version")) is not int
                     or value["schema_version"] != 1 or value.get("kind") != "current_mapping_projection_backup"
                     or value.get("thread_id") != store.thread_id or value.get("repo_path") != store.repo_path
-                    or len(previous) > 131072 or hashlib.sha256(previous).hexdigest() != value.get("raw_sha256")):
+                    or len(previous) > 131072):
                 raise ValueError()
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise ControlError("control_mapping_recovery_backup_invalid")
     value.update(schema_version=1, kind="current_mapping_projection_backup", thread_id=store.thread_id,
                  repo_path=store.repo_path, raw_base64=base64.b64encode(raw).decode("ascii"),
-                 raw_sha256=hashlib.sha256(raw).hexdigest(), backed_up_at=now)
+                 backed_up_at=now)
     encoded = (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)+"\n").encode()
     if len(encoded) > 262144:
         raise ControlError("control_mapping_recovery_backup_too_large")

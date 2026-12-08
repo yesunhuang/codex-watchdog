@@ -301,7 +301,7 @@ def test_legacy_migration_preserves_backup_and_retires_unknown_history(tmp_path,
     assert not active(store)
     recovery=json.loads(store.path.with_name(store.path.name+".legacy-current-v1.json").read_bytes())
     import hashlib
-    assert recovery['source_sha256']==hashlib.sha256(original).hexdigest()
+    assert 'source_sha256' not in recovery
     assert not store.has_notification_mapping("a" * 64)  # expired history is intentionally retired
     reply(relay, provider, 1)
     assert calls == []

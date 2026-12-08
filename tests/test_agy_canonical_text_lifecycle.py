@@ -261,14 +261,15 @@ def test_synthetic_new_session_no_uuid_canonical_ticket_and_human_slack_reply_ro
 
     def fake_cli(argv, kw):
         seen_invocations.append(list(argv))
-        model = argv[argv.index('--model') + 1]
         if '--conversation' not in argv:
+            model = argv[argv.index('--model') + 1]
             # First turn: vendor CLI allocates authentic new UUID and persists it in vendor DB.
             add(canonical_env.db_path, canonical_env.workspace, cid=new_cid, count=2, time='2026-12-05T00:01:00Z')
             return _stream_payload(new_cid, canonical_env.workspace, model, 'Turn 1 authentic completion'), b'', 0
         # Second turn: resumed via Slack human reply into SAME exact UUID!
         assert argv[argv.index('--conversation') + 1] == new_cid
-        return _stream_payload(new_cid, canonical_env.workspace, model, 'Turn 2 reply completion'), b'', 0
+        assert '--model' not in argv and '--effort' not in argv and '--settings' not in argv
+        return _stream_payload(new_cid, canonical_env.workspace, 'gemini-4-neon-high', 'Turn 2 reply completion'), b'', 0
 
     _install_fake_popen(monkeypatch, fake_cli)
 
@@ -307,7 +308,8 @@ def test_synthetic_new_session_no_uuid_canonical_ticket_and_human_slack_reply_ro
     assert backend.binding.get('tool_tier') is None
     assert backend.binding['model'] == 'gemini-4-neon-high'
     assert backend.binding['effort'] == 'high'
-    assert backend.binding['policy_sha256'] == ext.POLICY_SHA256
+    assert 'policy_sha256' not in backend.binding
+    assert backend.native.session_policy() is None
     assert backend.target.thread_id == new_cid
 
     routes = SessionRoutes(SlackPollingThreadStore(backend.runtime), scope='C0DEFAULT00')
@@ -437,11 +439,9 @@ def test_synthetic_existing_original_carbon_high_text_only_and_held_native_write
     def fake_carbon(argv, kw):
         seen.append(list(argv))
         assert argv[argv.index('--conversation') + 1] == nuq_cid
-        assert argv[argv.index('--model') + 1] == 'gemini-4-carbon-high'
-        assert argv[argv.index('--effort') + 1] == 'high'
-        # Verify strict 6-class deny policy settings passed (zero coding/Git/file tools).
-        settings_arg = json.loads(argv[argv.index('--settings') + 1])
-        assert settings_arg == ext.EXTERNAL_TEXT_ONLY_POLICY
+        assert '--model' not in argv and '--effort' not in argv
+        # Native settings remain authoritative on the exact existing session.
+        assert '--settings' not in argv
         return _stream_payload(nuq_cid, canonical_env.workspace, 'gemini-4-carbon-high', 'NuQ Carbon High ACK'), b'', 0
 
     _install_fake_popen(monkeypatch, fake_carbon)
@@ -473,18 +473,21 @@ def test_synthetic_existing_original_carbon_high_text_only_and_held_native_write
     assert 'NuQ Carbon High ACK' in post['text']
     assert view.MANAGED_REPLY_NOTICE in post['text']
 
-    # Attempting to silently repin the enrolled Carbon High session to Neon High fails closed!
-    with pytest.raises(AgentUnavailable, match='headless_existing_enrollment_binding_changed'):
-        auto.launch_managed_session(
-            canonical_env.control,
-            request_id=str(uuid.uuid4()),
-            prompt='Attempt silent model repin',
-            model='gemini-4-neon-high',
-            effort='high',
-            conversation=nuq_cid,
-            vendor_database=canonical_env.db_path,
-            provider_api=canonical_env.slack_api,
-        )
+    # A stale launch preference does not repin the existing native session.
+    continued = auto.launch_managed_session(
+        canonical_env.control,
+        request_id=str(uuid.uuid4()),
+        prompt='Continue using the native session selection',
+        model='gemini-4-neon-high',
+        effort='high',
+        conversation=nuq_cid,
+        vendor_database=canonical_env.db_path,
+        provider_api=canonical_env.slack_api,
+    )
+    assert continued['work_result']['outcome'] == 'completed'
+    assert continued['work_result']['model'] == 'gemini-4-carbon-high'
+    assert continued['target'] == receipt['target']
+    assert len(seen) == 2 and len(canonical_env.slack_api.posted) == 2
 
 
 def test_synthetic_same_workspace_two_new_sessions_different_models_isolated(canonical_env, monkeypatch):
@@ -751,7 +754,8 @@ def test_synthetic_read_only_migration_from_b712_prototype_with_atomic_backup(ca
     backup_path = canonical_env.control / 'consent.migrated-from-external-output.backup.json'
     assert backup_path.exists()
     backup_data = json.loads(backup_path.read_text(encoding='utf8'))
-    assert backup_data['source_consent_sha256'] == agy_native.sha(legacy_consent_bytes)
+    assert backup_data['legacy_consent'] == json.loads(legacy_consent_bytes)
+    assert 'source_consent_sha256' not in backup_data
     assert (legacy_rt / ext.KIND / 'consent.json').read_bytes() == legacy_consent_bytes
     assert legacy_claim.read_text(encoding='utf8') == '{"preserved":true}'
 
@@ -782,10 +786,12 @@ def test_synthetic_retired_agy_output_cli_and_canonical_workspace_cli_roundtrip(
         assert out['automatic_retry'] is False
     assert canonical_env.slack_api.posted == []
 
-    # Canonical CLI: config-status v3, enable-text, status, disable!
+    # Canonical CLI reports native settings ownership, then enable/status/disable.
     assert main(['--runtime', str(canonical_env.control), 'agy-headless-config-status', '--snapshot-version', '3']) == 0
     cfg_out = json.loads(capsys.readouterr().out)
-    assert cfg_out['snapshot_version'] == 3 and cfg_out['sha256'] == canonical_env.cfg_sha
+    assert cfg_out['status'] == 'native_settings_owned'
+    assert cfg_out['requires_explicit_configuration_review'] is False
+    assert 'sha256' not in cfg_out
 
     assert main([
         '--runtime', str(canonical_env.control), 'agy-workspace-enable-text',
@@ -834,8 +840,8 @@ def test_owned_source_controller_drift_never_sends_or_replays(canonical_env, mon
     assert env.slack_api.posted == []
     duplicate = auto.launch_managed_session(env.control, **kwargs)
     assert duplicate['status'] == 'duplicate_uncertain_suppressed'
-    with pytest.raises(AgentUnavailable, match='headless_workspace_request_identity_changed'):
-        auto.launch_managed_session(env.control, **dict(kwargs, prompt='Different logical request'))
+    changed = auto.launch_managed_session(env.control, **dict(kwargs, prompt='Changed text for same request ID'))
+    assert changed['status'] == 'duplicate_uncertain_suppressed'
     assert len(calls) == 1 and env.slack_api.posted == []
 
 
@@ -1132,19 +1138,20 @@ def test_out_of_order_concurrent_same_workspace_new_sessions_use_per_request_wat
         cursor = json.loads(db.execute("SELECT value FROM metadata WHERE key='cursor'").fetchone()[0])
     assert cursor[0] == '2026-12-05T00:02:00Z'
 
-    # Both durable request claims preserve duplicate suppression and collision refusal.
+    # Both durable request IDs preserve duplicate suppression, including changed text.
     dup_a = auto.launch_managed_session(
         env.control, request_id=req_a, prompt='Prompt A',
         model='gemini-4-neon-high', effort='high',
         vendor_database=env.db_path, provider_api=env.slack_api,
     )
     assert dup_a['status'] == 'duplicate_suppressed'
-    with pytest.raises(AgentUnavailable, match='headless_workspace_request_identity_changed'):
-        auto.launch_managed_session(
-            env.control, request_id=req_b, prompt='Tampered Prompt B',
-            model='gemini-4-carbon-low', effort='low',
-            vendor_database=env.db_path, provider_api=env.slack_api,
-        )
+    changed_b = auto.launch_managed_session(
+        env.control, request_id=req_b, prompt='Changed text for request B',
+        model='gemini-4-carbon-low', effort='low',
+        vendor_database=env.db_path, provider_api=env.slack_api,
+    )
+    assert changed_b['status'] == 'duplicate_suppressed'
+    assert len(env.slack_api.posted) == 2
 
 
 def test_worker_profiles_do_not_replace_process_wide_provider_environment(legacy_backend, monkeypatch):

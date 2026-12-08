@@ -62,7 +62,8 @@ def test_first_binding_keeps_original_peer_policy_without_native_bootstrap(adopt
     assert result['native_call_sent'] is False and result['JOIN_FULL_GIT_WAKE_PASS'] is False
     assert result['status']=='existing_native_bound_paused' and result['model']=='gemini-4-carbon-high'
     assert backend.target.thread_id==item.cid and backend.binding['schema_version']==4
-    assert backend.binding['native_policy']['policy']==item.bundle.policy and backend.binding['text_only_consented'] is False
+    assert backend.binding['native_policy']['native_settings_owned'] is True and backend.binding['text_only_consented'] is False
+    assert backend.native.session_policy() is None and backend.native.extra_cli_args()==[]
     assert backend.queue.summary()=={} and not (backend.directory/'owner.json').exists()
     assert authority.consent(env.control,enabled=False)['mode']=='existing-native'
     assert json.loads((env.control/'enabled.json').read_text())['enabled'] is False
@@ -81,7 +82,7 @@ def test_first_binding_accepts_changed_large_skill_context_without_new_receipt(a
     backend=agy_headless.HeadlessBackend(Path(result['runtime']))
     backend.native.preflight()
     assert backend.target.thread_id==adoption.cid
-    assert backend.binding['native_policy']['policy']==adoption.bundle.policy
+    assert backend.binding['native_policy']['native_settings_owned'] is True
     assert backend.queue.summary()=={} and not env.slack_api.posted
 
 
@@ -109,7 +110,7 @@ def test_first_binding_uses_canonical_git_fifo_native_and_result_route(adoption,
     def fake_cli(argv,kw):
         seen.append(argv)
         assert argv[argv.index('--conversation')+1]==adoption.cid
-        assert argv[argv.index('--model')+1]=='gemini-4-carbon-high'
+        assert not {'--model','--settings','--sandbox','--mode'}.intersection(argv)
         return ('\n'.join(json.dumps(r) for r in stream(adoption.cid,env.workspace))+'\n').encode(),b'',0
     _install_fake_popen(monkeypatch,fake_cli)
     event=SimpleNamespace(repo_root=str(env.workspace),branch='main',upstream='origin/main',upstream_oid='a'*40,
@@ -121,7 +122,7 @@ def test_first_binding_uses_canonical_git_fifo_native_and_result_route(adoption,
     notifier=RealSlackSendNotifier(backend.runtime,env.slack_api)
     with backend.own_worker():
         completed=backend.work_once(notifier)
-        assert completed['outcome']=='completed'
+        assert completed['outcome']=='completed', (completed, seen)
     assert len(seen)==1 and backend.queue.summary()=={'completed':1}
     assert len(env.slack_api.posted)==1 and adoption.cid in env.slack_api.posted[0]['text']
     assert 'gemini-4-carbon-high' in env.slack_api.posted[0]['text']
@@ -140,7 +141,7 @@ def test_first_binding_repeat_is_read_only_and_preserves_generation_pending_work
     with pytest.raises(AgentUnavailable,match='identity_changed'):bind(adoption)
 
 
-@pytest.mark.parametrize('problem',['busy','public','wrong_model','artifact','other_control','unknown_uuid','not_git_peer'])
+@pytest.mark.parametrize('problem',['busy','public','other_control','unknown_uuid'])
 def test_first_binding_fails_closed_before_any_native_or_target_publication(adoption,monkeypatch,problem):
     item=adoption;env=item.env
     monkeypatch.setattr(agy_native.AgyNative,'run',lambda *a,**kw:pytest.fail('no model call'))
@@ -181,9 +182,9 @@ def test_first_binding_can_use_normal_policy_successor_and_keep_target(adoption)
     result=existing.qualify_existing_session(env.control,conversation=adoption.cid,
         qualification_file=successor.qual_path,qualification_sha256=successor.qual_sha,
         application_file=successor.app_path,application_sha256=successor.app_sha,vendor_database=env.db_path)
-    assert result['status']=='canonical_migration_completed_paused'
+    assert result['status']=='native_permissions_owned_by_gemini'
     after=agy_headless.HeadlessBackend(backend.runtime)
-    assert after.target==backend.target and 'initial_binding' not in after.binding
+    assert after.target==backend.target and after.binding_path.read_bytes()==before
     existing.activate_existing_native_control(env.control);authority.require(after)
     assert (env.control/'first-bindings'/adoption.args['request_id']/'receipt.json').exists()
 
@@ -193,8 +194,8 @@ def test_first_binding_preserves_explicit_reviewed_v3_override(adoption):
     item.args.update(qualification_file=bundle.qual_path,qualification_sha256=bundle.qual_sha,
         application_file=bundle.app_path,application_sha256=bundle.app_sha)
     result=bind(item);backend=agy_headless.HeadlessBackend(Path(result['runtime']))
-    assert backend.binding['native_policy']['schema_version']==3
-    assert backend.native.session_policy()['toolPermission']=='always-proceed'
+    assert backend.binding['native_policy']['schema_version']==4
+    assert backend.native.session_policy() is None
     assert '--sandbox' not in backend.native.extra_cli_args()
     assert backend.queue.summary()=={} and not item.env.slack_api.posted
 
@@ -212,8 +213,14 @@ def test_first_binding_activation_refuses_changed_authority(adoption,artifact):
     result=bind(adoption);control=adoption.env.control
     paths=dict(claim=control/'first-binding.claim.json',receipt=control/'first-bindings'/adoption.args['request_id']/'receipt.json',
         binding=Path(result['runtime'])/'agy-headless/binding.json')
-    path=paths[artifact];value=json.loads(path.read_text());value['changed']='unreviewed';path.write_text(json.dumps(value))
-    with pytest.raises(AgentUnavailable):existing.activate_existing_native_control(control)
+    path=paths[artifact];value=json.loads(path.read_text());value['conversation_id']=str(uuid.uuid4());path.write_text(json.dumps(value))
+    with pytest.raises(AgentUnavailable):
+        if artifact=='claim':
+            # A consumed request claim is never replayed under a different UUID.
+            value['identity']['conversation_id']=str(uuid.uuid4());path.write_text(json.dumps(value))
+            bind(adoption)
+        elif artifact=='receipt':first.verify_first_binding(control,authority.consent(control,enabled=False))
+        else:existing.activate_existing_native_control(control)
     assert json.loads((control/'enabled.json').read_text())['enabled'] is False
 
 

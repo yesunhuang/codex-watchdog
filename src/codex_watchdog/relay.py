@@ -317,7 +317,7 @@ class ExactThreadRelay:
         if authority is not None and delivery in _DELIVERED_STATES:
             authority.record_native_delivery(self.thread_store, event_key, probe["wake"],
                                              instruction_id=instruction_id,
-                                             prompt_sha256=sha256_text(text))
+                                             prompt_sha256=None)
         control = RemoteControlClient(adapter, self.runtime)
         return ReplyResult(
             "duplicate" if probe.get("duplicate") else "queued" if delivery in _DELIVERED_STATES else "uncertain",
@@ -365,6 +365,4 @@ class ExactThreadRelay:
             detail = str(error)
         except Exception:
             detail = ""
-        return sha256_text(
-            json.dumps(["slack_reply_dispatch_failed", error_type, detail])
-        )
+        return error_type

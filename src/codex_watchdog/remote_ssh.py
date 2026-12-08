@@ -268,7 +268,6 @@ def rollout_completion(session):
                     "turn_id": turn,
                     "completed_at": event.get("timestamp"),
                     "final_output": output[:32000],
-                    "final_output_sha256": sha(output),
                     "final_output_chars": len(output),
                 }
                 lifecycle = "completed"
@@ -363,7 +362,7 @@ def git_observation(repo):
         return result
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         result["blockers"] = ["remote_git_inspection_failed"]
-        result["error_sha256"] = sha(str(exc))
+        result["error_type"] = type(exc).__name__
         result["error_chars"] = len(str(exc))
         return result
 
@@ -430,8 +429,8 @@ def rollout_started(record):
             content = handle.read()
     except OSError:
         return None
-    marker = "[CODEX_WATCHDOG_WAKE id={} sha256={}]".format(
-        record.get("instruction_id"), record.get("prompt_sha256")
+    marker = "[CODEX_WATCHDOG_WAKE id={}]".format(
+        record.get("instruction_id")
     )
     started = set()
     messages = set()
@@ -505,7 +504,7 @@ def observe_pending_wake(instruction_id, session, repo):
     retirement = control_git_retirement_read(remote_codex_home(), instruction_id, session, repo)
     if retirement is not None:
         return dict(state="retired", instruction_id=instruction_id, thread_id=session,
-                    prompt_sha256=retirement["prompt_sha256"], retirement=retirement,
+                    prompt_sha256=retirement.get("prompt_sha256"), retirement=retirement,
                     reason="git_wake_retired_no_replay")
     path = wake_record_path(instruction_id)
     if not path.is_file():
@@ -531,13 +530,13 @@ def _dispatch_claimed_wake(request, session):
     # order and never acquires a controller lock while holding the ID lock.
     with control_git_retirement_lock(remote_codex_home(), request.get("instruction_id")):
         retirement = control_git_retirement_read(remote_codex_home(), request.get("instruction_id"),
-                                                session, request.get("repo_path"), sha(request["prompt"]))
+                                                session, request.get("repo_path"), None)
         if retirement is not None:
             return dict(state="retired", instruction_id=request["instruction_id"], thread_id=session,
-                        prompt_sha256=sha(request["prompt"]), reason="git_wake_retired_no_replay",
+                        prompt_sha256=None, reason="git_wake_retired_no_replay",
                         retirement=retirement)
         instruction_id = request.get("instruction_id")
-        digest = sha(request["prompt"])
+        digest = None
         with control_wake_attempt_lock(remote_codex_home(), instruction_id):
             prior = control_wake_attempt_read(remote_codex_home(), instruction_id, session, digest)
             path = wake_record_path(instruction_id)
@@ -552,7 +551,7 @@ def _dispatch_claimed_wake(request, session):
                             prompt_sha256=digest, reason="wake_attempt_already_claimed")
             if re.fullmatch(r"git:[0-9a-f]{16}:[0-9a-f]{7,64}", instruction_id):
                 try:
-                    queued = pending_git_wake(queue_database(), session, digest)
+                    queued = pending_git_wake(queue_database(), session, instruction_id)
                 except GitQueueUnknown as exc:
                     return dict(state="deferred", instruction_id=instruction_id,
                                 thread_id=session, reason=str(exc))
@@ -570,14 +569,14 @@ def _dispatch_unretired_wake(request, session):
             return {"status": "rejected", "state": "rejected", "reason": "control_owner_capability_required"}
     instruction_id = request["instruction_id"]
     prompt = request["prompt"]
-    digest = sha(prompt)
+    digest = None
     path = wake_record_path(instruction_id)
     if path.is_file():
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {"status": "uncertain", "reason": "remote_wake_record_malformed"}
-        if record.get("thread_id") != session or record.get("prompt_sha256") != digest:
+        if record.get("thread_id") != session:
             return {"status": "uncertain", "reason": "remote_wake_id_collision"}
         return observe_wake(record)
     # A Linux-local binding owns new delivery. Remote observers may reconcile
@@ -624,8 +623,8 @@ def _dispatch_unretired_wake(request, session):
         record.update(state="uncertain", reason="remote_codex_executable_unavailable")
         atomic_json(path, record)
         return record
-    marker = "[CODEX_WATCHDOG_WAKE id={} sha256={}]\n{}".format(
-        instruction_id, digest, prompt
+    marker = "[CODEX_WATCHDOG_WAKE id={}]\n{}".format(
+        instruction_id, prompt
     )
     try:
         completed = subprocess.run(
@@ -652,11 +651,9 @@ def _dispatch_unretired_wake(request, session):
             record.update(
                 state="uncertain",
                 returncode=completed.returncode,
-                stdout_sha256=sha(output) if output else None,
-                stderr_sha256=sha(completed.stderr) if completed.stderr else None,
             )
     except (OSError, subprocess.SubprocessError) as exc:
-        record.update(state="uncertain", reason="remote_queue_failed", error_sha256=sha(str(exc)))
+        record.update(state="uncertain", reason="remote_queue_failed", error_type=type(exc).__name__)
     atomic_json(path, record)
     if record.get("state") == "enqueued":
         try:
@@ -696,7 +693,7 @@ def run(request):
         except ControlError as exc:
             emit({"status": "unavailable", "reason": str(exc)})
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-            emit({"status": "unavailable", "reason": "control_remote_failed", "error_sha256": sha(str(exc))})
+            emit({"status": "unavailable", "reason": "control_remote_failed", "error_type": type(exc).__name__})
         return
     session, issue = resolve_session(repo, storage_key, expected_sessions)
     if session is None:
@@ -840,9 +837,7 @@ class RemoteSshAdapter:
         return {
             "status": "unavailable",
             "reason": reason,
-            "error_sha256": hashlib.sha256(
-                detail.encode("utf-8", errors="replace")
-            ).hexdigest(),
+            "error_sha256": None,
             "error_chars": len(detail),
         }
 

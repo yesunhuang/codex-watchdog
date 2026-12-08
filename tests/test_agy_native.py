@@ -17,7 +17,7 @@ def test_explicit_per_attempt_model_is_validated_without_loosening_legacy_defaul
     assert parse(rows, expected_model='gemini-4-carbon-medium')['outcome'] == 'uncertain'
 
 
-@pytest.mark.parametrize('model', [None,'','auto','latest','default','gemini-auto','gemini-latest',
+@pytest.mark.parametrize('model', ['','auto','latest','default','gemini-auto','gemini-latest',
     'gemini-default','gemini-4-carbon-medium\n','gemini-4-carbon-medium --other','claude-opus-5-5'])
 def test_invalid_attempt_model_refuses_before_any_native_child(tmp_path, monkeypatch, model):
     import subprocess
@@ -67,7 +67,7 @@ def test_normal_chunked_progress_has_a_larger_still_finite_frame_budget():
     assert parse(rows)['outcome']=='uncertain'
 
 
-@pytest.mark.parametrize('fault', ['missing_model','wrong_model','wrong_permission','wrong_session',
+@pytest.mark.parametrize('fault', ['missing_model','wrong_model','wrong_session',
     'tool','denied_tool','subagent','missing_result','duplicate_init','after_result','empty_response',
     'oversized_response','bad_turn','bad_json','duplicate_json_key'])
 def test_bad_native_evidence_is_terminal_for_only_that_action(fault):
@@ -115,8 +115,41 @@ def test_native_print_timeout_diagnostic_overrides_exit_zero_success():
     assert 'response' not in result
 
 
+@pytest.mark.parametrize('mode',['strict','request-review','proceed-in-sandbox','always-proceed'])
+def test_native_permission_mode_is_reported_without_watchdog_approval_policy(mode):
+    session=str(uuid.uuid4())
+    rows=stream(session)
+    rows[0]['init']['permission_mode']=mode
+    result=parse(rows,expected_session=session)
+    assert result['outcome']=='completed' and result['permission_mode']==mode
+    assert not any(key.endswith('_sha256') for key in result)
+
+
 def test_cross_conversation_result_never_accepted():
     assert parse(stream(str(uuid.uuid4())), expected_session=str(uuid.uuid4()))['outcome'] == 'uncertain'
+
+
+def test_native_owned_resume_omits_model_and_permission_overrides(tmp_path,monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from codex_watchdog import agy_native as module
+    session=str(uuid.uuid4())
+    rows=stream(session)
+    rows[0]['init']['model']='gemini-4-carbon-high'
+    rows[0]['init']['cwd']=str(tmp_path.resolve())
+    child=SimpleNamespace(stdin=io.BytesIO(),stdout=io.BytesIO(('\n'.join(json.dumps(row) for row in rows)+'\n').encode()),
+        stderr=io.BytesIO(),pid=12345,returncode=0,poll=lambda:0,wait=lambda **kw:0)
+    commands=[]
+    monkeypatch.setattr(module.subprocess,'Popen',lambda command,**kw:commands.extend(command) or child)
+    monkeypatch.setattr(module,'process_identity',lambda pid:dict(pid=pid,birth='fixture'))
+    native=module.AgyNative(tmp_path/'agy','stale','stale',tmp_path)
+    native.preflight=lambda:None
+    native.check_session=lambda cid:None
+    monkeypatch.setattr('codex_watchdog.agy_presence.busy',lambda cid:False)
+    result=native.run('authorized existing work',session=session,before_feed=lambda process:None,expected_model=None)
+    assert result['outcome']=='completed' and result['model']=='gemini-4-carbon-high'
+    assert '--conversation' in commands and session in commands
+    assert not {'--model','--settings','--sandbox','--mode'} & set(commands)
 
 
 def test_denied_actions_cannot_hide_in_an_otherwise_valid_zero_exit_result():
@@ -161,7 +194,11 @@ def test_graceful_only_policy_never_kills_the_owned_native_writer(tmp_path,monke
         def wait(self,**kwargs):self.waited=True;return 0
         def kill(self):pytest.fail('graceful policy must never kill a native child')
     child=Child()
-    monkeypatch.setattr(module.subprocess,'Popen',lambda *a,**k:child)
+    argv=[]
+    def launch(command,**kwargs):
+        argv.extend(command)
+        return child
+    monkeypatch.setattr(module.subprocess,'Popen',launch)
     monkeypatch.setattr(module,'process_identity',lambda pid:dict(pid=pid,birth='fixture'))
     clock=iter([0,10,10,10,10,10])
     monkeypatch.setattr(module,'time',SimpleNamespace(monotonic=lambda:next(clock,10),sleep=lambda delay:None))
@@ -175,3 +212,4 @@ def test_graceful_only_policy_never_kills_the_owned_native_writer(tmp_path,monke
         result=native.run('reviewed finite input',before_feed=claim)
         assert result['outcome']=='uncertain' and result['automatic_retry'] is False
     assert child.waited and child.stdin.closed
+    assert '--settings' not in argv and '--sandbox' not in argv and '--mode' not in argv

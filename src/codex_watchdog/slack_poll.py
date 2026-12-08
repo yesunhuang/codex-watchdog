@@ -191,7 +191,7 @@ class SlackReplyPoller:
                         except ValueError:
                             delay = 60.0
                     try:
-                        self._health("retrying", error_sha256=sha256_text(type(error).__name__ + ":" + str(error)),
+                        self._health("retrying", error_type=type(error).__name__,
                                      retry_seconds=delay)
                     except OSError:
                         pass

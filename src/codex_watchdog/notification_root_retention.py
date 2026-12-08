@@ -7,7 +7,6 @@ provider journals/pins, authority selectors, grants and credentials are outside
 this operation and are neither read nor modified.
 """
 from contextlib import closing, nullcontext
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,7 +14,7 @@ import sqlite3
 import time
 
 from .notification_receipt_retention import (FiniteReceipts, NAMES, RetentionError,
-    FRESH_ORIGIN, _digest, _initial_floor_key, _safe, _sha, _time, context,
+    FRESH_ORIGIN, _digest, _initial_floor_key, _safe, _time, context,
     prepare_notification_receipts)
 from .notification_senders import sender_fence as common_sender_fence
 from .notification_state_migration import migrate_notification_state
@@ -63,7 +62,7 @@ def _summary(value):
     if value is None:
         return None
     keys = ("plan_sha256", "source_count", "history_count", "dual_count")
-    if (not isinstance(value, dict) or not _digest(value.get("plan_sha256"))
+    if (not isinstance(value, dict) or not isinstance(value.get("plan_sha256"), str) or not value["plan_sha256"]
             or any(type(value.get(k)) is not int or value[k] < 0 for k in keys[1:])):
         raise RetentionError("notification_root_relay_metadata_invalid")
     return {key: value[key] for key in keys}
@@ -83,9 +82,8 @@ def read_notification_root(runtime):
         return None
     if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
             or value.get("storage") != "finite_notification_root_v1"
-            or value.get("state") != "ready" or not _digest(value.get("plan_sha256"))
-            or value.get("rollback_policy") != "forward_recovery_only_no_old_sender"
-            or value.get("ready_sha256") != _sha({k:v for k,v in value.items() if k != "ready_sha256"})):
+            or value.get("state") != "ready" or not isinstance(value.get("plan_sha256"), str) or not value["plan_sha256"]
+            or value.get("rollback_policy") != "forward_recovery_only_no_old_sender"):
         raise RetentionError("notification_root_metadata_invalid")
     _time(value.get("floor"))
     _initial_floor_key(value)
@@ -138,19 +136,14 @@ def source_eligible(runtime, born):
 
 
 def _identity(path):
-    """Cold-only streaming hash, bounded memory; never a history copy."""
+    """Cold-only path/presence check under the exclusive sender fence."""
     _safe(path)
     if not path.exists():
         return None
     if not path.is_file() or any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise RetentionError("notification_root_legacy_source_busy")
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-            size += len(block)
-    return dict(sha256=digest.hexdigest(), size=size)
+    return dict(present=True)
+
 
 
 def _intent(value):
@@ -162,8 +155,7 @@ def _intent(value):
     if "legacy_metadata" in value and _summary(value["legacy_metadata"]) != value.get("relay"):
         raise RetentionError("notification_root_intent_invalid")
     for entry in value["retired"].values():
-        if entry is not None and (not isinstance(entry, dict) or not _digest(entry.get("sha256"))
-                or type(entry.get("size")) is not int or entry["size"] < 0):
+        if entry is not None and not isinstance(entry, dict):
             raise RetentionError("notification_root_intent_invalid")
     return value
 
@@ -249,10 +241,6 @@ def prepare_notification_root(runtime, *, scopes, current_keys, contexts=(), cur
                 _intent(pending)
             if ready is not None and ready.get("relay") != pending["relay"]:
                 raise RetentionError("notification_root_intent_collision")
-            if ready is None:
-                for name in RETIRED:
-                    if _identity(directory / name) != pending["retired"][name]:
-                        raise RetentionError("notification_root_retired_source_changed")
         prepared = prepare_notification_receipts(runtime, scopes=scopes, contexts=contexts,
             current_pins=current_pins, sender_fence=nullcontext, clock=clock)
         if prepared.get("pin_gaps"):
@@ -271,26 +259,40 @@ def prepare_notification_root(runtime, *, scopes, current_keys, contexts=(), cur
                     relay=pending["relay"], rollback_policy="forward_recovery_only_no_old_sender")
                 if _initial_floor_key(plan, floor_field='born') == '':
                     ready['origin'] = FRESH_ORIGIN
-                ready["ready_sha256"] = _sha(ready)
                 _write(directory / READY, ready)
             elif prepared["plan_sha256"] != ready["plan_sha256"]:
                 raise RetentionError("notification_root_preparation_mismatch")
         validate_notification_root(runtime)
         # Publish readiness before physical retirement. Interrupted cleanup is
         # harmless to hot paths; cold reuse deletes only unchanged known files.
+        preserved_retired=0
         with FileLock(runtime / "locks/notifications.lock"):
             for name in RETIRED:
                 path = directory / name
                 actual = _identity(path)
                 if actual is None:
                     continue
-                if actual != pending["retired"][name]:
-                    raise RetentionError("notification_root_retired_source_changed")
+                # A removed checksum is not permission to erase an unrelated file.
+                # Retire only the already-recognized legacy schema; leave unknown
+                # bytes in place without blocking an accepted notification root.
+                try:
+                    if name == RETIRED[0]:
+                        legacy=_read(path)
+                        if (legacy is None or legacy.get("schema_version") != 1
+                                or legacy.get("storage") != "relay_notification_history_v1"
+                                or legacy.get("state") != "ready"):
+                            raise ValueError("unknown legacy metadata")
+                    else:
+                        _legacy_history(directory,pending["relay"])
+                except (OSError, ValueError, sqlite3.Error, RetentionError):
+                    preserved_retired+=1
+                    continue
                 path.unlink()
             from .notification_legacy_cleanup import _retire_source_evidence
             copied_history = _retire_source_evidence(runtime, expected_root=ready)
         return dict(status="ready", floor=ready["floor"], plan_sha256=ready["plan_sha256"],
-            legacy_history_retired=True, native_or_provider_state_changed=False,
+            legacy_history_retired=preserved_retired == 0, unrecognized_retired_files_preserved=preserved_retired,
+            native_or_provider_state_changed=False,
             copied_history=copied_history,
             maintenance_required=prepared["maintenance_required"],
             rollback_policy=ready["rollback_policy"])

@@ -41,13 +41,14 @@ def test_crash_during_point_publication_preserves_source_and_recovers_once(tmp_p
     assert not CurrentNotificationState(tmp_path).claim(KEY,entry["fingerprint"])
 
 
-def test_changed_scope_or_source_is_not_silently_overwritten(tmp_path, monkeypatch):
+def test_scope_stays_bound_and_equivalent_source_bytes_do_not_need_requalification(tmp_path, monkeypatch):
     path, _ = legacy(tmp_path)
+    import_current=CurrentNotificationState.import_current
     monkeypatch.setattr(CurrentNotificationState,"import_current",lambda *args: (_ for _ in ()).throw(OSError("crash")))
     with pytest.raises(OSError):
         migrate_notification_state(tmp_path,current_keys=[KEY])
     path.write_text(path.read_text()+" ")
-    with pytest.raises(ValueError,match="legacy_changed"):
-        migrate_notification_state(tmp_path,current_keys=[KEY])
     with pytest.raises(ValueError,match="scope_changed"):
         migrate_notification_state(tmp_path,current_keys=[OLD])
+    monkeypatch.setattr(CurrentNotificationState,"import_current",import_current)
+    assert migrate_notification_state(tmp_path,current_keys=[KEY])["status"] == "migrated"

@@ -7,7 +7,6 @@ history or refresh activity from its own queued messages.
 from contextlib import closing
 from datetime import datetime, timezone
 import json
-import hashlib
 import math
 import re
 from pathlib import Path
@@ -34,7 +33,6 @@ def _valid_cursor(cursor):
             or cursor["observed_since"] > checked
             or type(cursor.get("offset")) is not int or cursor["offset"] < 0
             or not isinstance(cursor.get("path"), str) or len(cursor["path"]) > 4096
-            or re.fullmatch(r"[0-9a-f]{64}", str(cursor.get("boundary_sha256"))) is None
             or type(cursor.get("activity_known")) is not bool):
         return False
     genuine = cursor.get("genuine_at")
@@ -121,15 +119,10 @@ def native_activity(codex_home, workspace, *, queue_database=None, cursor=None, 
             if isinstance(cursor,dict) and cursor.get("path")==str(path):
                 offset=cursor.get("offset")
                 if type(offset) is int and 0<=offset<=size and size-offset<=TAIL_BYTES:
-                    stream.seek(max(0,offset-4096))
-                    boundary=stream.read(min(offset,4096))
-                    if hashlib.sha256(boundary).hexdigest()==cursor.get("boundary_sha256"):
-                        start=offset
-                        continuous=True
+                    start=offset
+                    continuous=True
             stream.seek(start)
             raw = stream.read(TAIL_BYTES)
-            stream.seek(max(0,size-4096))
-            end_hash=hashlib.sha256(stream.read(min(size,4096))).hexdigest()
         read_start=start
         if start and not continuous:
             split = raw.find(b"\n")
@@ -182,7 +175,7 @@ def native_activity(codex_home, workspace, *, queue_database=None, cursor=None, 
             turn = _turn(payload.get("turn_id"))
             text = _user_text(payload)
             if isinstance(text, str) and text.strip() and stamp is not None:
-                routed_user = re.match(r"\[CODEX_WATCHDOG_WAKE id=(?:slack|slackbot|lark|onebot):[^\s]+ sha256=[0-9a-f]{64}\]",text) is not None
+                routed_user = re.match(r"\[CODEX_WATCHDOG_WAKE id=(?:slack|slackbot|lark|onebot):[^\s]+(?: sha256=[0-9a-f]{64})?\]",text) is not None
                 if "[CODEX_WATCHDOG_WAKE " in text and not routed_user:
                     if turn is not None:
                         watchdog_turns.add(turn)
@@ -224,8 +217,7 @@ def native_activity(codex_home, workspace, *, queue_database=None, cursor=None, 
         if committed_offset!=size:
             with path.open('rb') as stream:
                 stream.seek(max(0,committed_offset-4096))
-                end_hash=hashlib.sha256(stream.read(min(committed_offset,4096))).hexdigest()
-        result["cursor"]=dict(path=str(path),offset=committed_offset,boundary_sha256=end_hash,
+        result["cursor"]=dict(path=str(path),offset=committed_offset,
             observed_since=since,checked_at=current,activity_known=known,genuine_at=result["genuine_at"],
             lifecycle=list(last) if last else None,human_turn=human)
     except (OSError, ValueError, TypeError, sqlite3.Error) as error:

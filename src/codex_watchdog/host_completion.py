@@ -5,7 +5,6 @@ here. The caller supplies its positively bound controlled runtime and retains
 the ordinary owner/sender fences for notification and cursor publication.
 """
 from datetime import timezone
-import hashlib
 import json
 import math
 import os
@@ -55,8 +54,7 @@ def _output_matches(output, chars, digest):
         data = output.encode("utf-8")
     except UnicodeError:
         return False
-    return (len(data) <= OUTPUT_MAX_BYTES
-            and (hashlib.sha256(data).hexdigest() if output else None) == digest)
+    return len(data) <= OUTPUT_MAX_BYTES
 
 
 def _read(path, limit=STOP_MAX_BYTES):
@@ -102,8 +100,8 @@ class HostCompletions:
         snapshots = StopSnapshots(self.runtime, reader=_read)
         path = snapshots.path(session, repo)
         raw = _read(path)
-        seen = (hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(",", ":"),
-                                        allow_nan=False).encode()).hexdigest() if raw is not None else None)
+        event_identity = raw.get("event") if isinstance(raw,dict) else None
+        seen = event_identity.get("invocation_id") if isinstance(event_identity,dict) else None
         raw_event = raw.get("event") if isinstance(raw, dict) else None
         baseline_turn = raw_event.get("turn_id") if isinstance(raw_event, dict) else None
         if not _uuid(baseline_turn):
@@ -156,21 +154,21 @@ class HostCompletions:
             cursor["floor"] = completed.isoformat()
             if turn == state.get("last_completion_turn"):
                 return None
-            chars, digest = event["last_output_chars"], event["last_output_sha256"]
+            chars, digest = event["last_output_chars"], event.get("last_output_sha256")
             output = ""
             if chars:
                 spool = _read(self.runtime / "transient/stop-output" / (invocation + ".json"), OUTPUT_MAX_BYTES)
                 if (spool is None or spool.get("schema_version") != 1 or type(spool.get("schema_version")) is not int
                         or type(spool.get("last_output_chars")) is not int
                         or any(spool.get(k) != v for k, v in dict(invocation_id=invocation, session_id=session,
-                            turn_id=turn, workspace=str(repo), last_output_chars=chars, last_output_sha256=digest).items())
+                            turn_id=turn, workspace=str(repo), last_output_chars=chars).items())
                         or not isinstance(spool.get("last_assistant_message"), str)):
                     return None
                 output = spool["last_assistant_message"]
                 if not _output_matches(output, chars, digest):
                     return None
             return dict(turn_id=turn, completed_at=event["hook_completed_at"], final_output=output,
-                        final_output_sha256=digest, final_output_chars=chars, source="compact_stop",
+                        final_output_chars=chars, source="compact_stop",
                         invocation_id=invocation, hook_outcome=event["outcome"])
         if raw is None and (path.exists() or path.is_symlink()):
             cursor["floor"] = now.isoformat()

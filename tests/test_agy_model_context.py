@@ -43,7 +43,7 @@ def test_exact_native_machine_id_is_also_supported(context):
 
 
 @pytest.mark.parametrize('fault',['stale','future','missing_model','missing_effort','different_effort',
-    'unknown_model','wrong_version','wrong_writer','wrong_cursor','wrong_uuid','wrong_generation','untrusted_source'])
+    'unknown_model','wrong_writer','wrong_cursor','wrong_uuid','wrong_generation','untrusted_source'])
 def test_missing_stale_or_changed_context_refuses_only_the_execution_candidate(context,fault):
     identity,metadata,args=context
     if fault=='stale':metadata['observed_at']=89
@@ -64,10 +64,10 @@ def test_missing_stale_or_changed_context_refuses_only_the_execution_candidate(c
 
 
 @pytest.mark.parametrize('field',['policy_sha256','executable_sha256'])
-def test_changed_policy_or_executable_cannot_reuse_model_provenance(context,field):
+def test_changed_policy_or_executable_is_not_an_additional_model_context_gate(context,field):
     identity,metadata,args=context
     args[field]='c'*64
-    with pytest.raises(AgentUnavailable):module.candidate(identity,metadata,CATALOG,**args)
+    assert module.candidate(identity,metadata,CATALOG,**args)['identity']==identity
 
 
 @pytest.mark.parametrize('fault',['duplicate_name','duplicate_id','empty','oversized','alias','malformed'])
@@ -83,21 +83,21 @@ def test_bounded_unambiguous_catalog_mapping_is_mandatory(context,fault):
     with pytest.raises(AgentUnavailable):module.candidate(identity,metadata,models,**args)
 
 
-def test_model_switch_keeps_identity_but_invalidates_the_previous_attempt(context):
+def test_model_switch_keeps_identity_and_native_selection_is_current(context):
     identity,metadata,args=context
     before=module.candidate(identity,metadata,CATALOG,**args)
     metadata['model']=dict(id='Gemini 4 Neon (High)',effort='high')
     after=module.candidate(identity,metadata,CATALOG,**args)
     assert before['identity']==after['identity']
-    with pytest.raises(AgentUnavailable):module.require_same_candidate(before,after,now=101)
+    assert module.require_same_candidate(before,after,now=101)==after
 
 
 def test_later_input_mutation_cannot_change_an_existing_attempt_fingerprint(context):
     identity,metadata,args=context
     value=module.candidate(identity,metadata,CATALOG,**args)
-    fingerprint=value['context_sha256']
+    snapshot=deepcopy(value)
     metadata['model']['id']='changed';identity['owner']['user']='changed'
-    assert value['context_sha256']==fingerprint and value['identity']['owner']['user']=='fixture'
+    assert value==snapshot and value['identity']['owner']['user']=='fixture'
 
 
 def test_native_default_model_does_not_override_the_observed_selection(context):
@@ -115,13 +115,12 @@ def test_nonfinite_or_boolean_time_is_not_fresh_evidence(context,now):
     with pytest.raises(AgentUnavailable):module.candidate(identity,metadata,CATALOG,**args)
 
 
-@pytest.mark.parametrize('fault',['missing_hash','tampered_same_payload','extra_authority'])
-def test_equal_unverified_context_objects_do_not_bypass_fingerprint_validation(context,fault):
+def test_old_context_hashes_are_inert_and_cannot_grant_authority(context):
     identity,metadata,args=context
     value=module.candidate(identity,metadata,CATALOG,**args)
-    if fault=='missing_hash':value.pop('context_sha256')
-    elif fault=='tampered_same_payload':value['selection']['model']='gemini-4-neon-high'
-    else:value['additional_authority']=True
+    value.update(context_sha256='obsolete',policy_sha256='obsolete',executable_sha256='obsolete')
+    assert module.require_same_candidate(value,deepcopy(value),now=101)==value
+    value['execution_authorized']=True
     with pytest.raises(AgentUnavailable):module.require_same_candidate(value,deepcopy(value),now=101)
 
 
@@ -130,7 +129,7 @@ def test_fresh_unchanged_heartbeat_keeps_fingerprint_and_can_refresh_old_observa
     before=module.candidate(identity,metadata,CATALOG,**args)
     metadata['observed_at']=200;args['now']=201
     after=module.candidate(identity,metadata,CATALOG,**args)
-    assert before['context_sha256']==after['context_sha256']
+    assert before['identity']==after['identity']
     assert before!=after
     assert module.require_same_candidate(before,after,now=201)==after
 

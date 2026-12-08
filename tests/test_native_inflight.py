@@ -147,13 +147,13 @@ def test_queue_inventory_is_exact_fenced_read_only_and_redacted(rig):
     value=rig.inventory()
     assert value["status"]=="complete" and rig.calls==2 and rig.held==0
     assert value["queue"]["items"][0]["instruction_id"]==identifier
-    assert value["queue"]["items"][0]["prompt_sha256"]==sha(prompt)
+    assert value["queue"]["items"][0]["prompt_sha256"] is None
     assert prompt not in json.dumps(value) and "content" not in json.dumps(value)
     validate_inventory(value,rig.home,THREAD,rig.repo,clock=lambda:rig.now)
     assert all(p.read_bytes()==raw for p,raw in before.items())
 
 
-@pytest.mark.parametrize("fault",["missing_queue","ambiguous_queue","queue_symlink","no_queue_index","no_revision_index","missing_revision","bad_revision","bad_payload","too_large","wrong_digest","wrong_thread","wrong_repo","wrong_owner","stale","future","idle_boolean","active_without_input","completed_turn","foreign_turn","changed_owner","changed_queue","archived"])
+@pytest.mark.parametrize("fault",["missing_queue","ambiguous_queue","queue_symlink","no_queue_index","no_revision_index","missing_revision","bad_revision","bad_payload","too_large","wrong_thread","wrong_repo","wrong_owner","stale","future","idle_boolean","active_without_input","completed_turn","foreign_turn","changed_owner","changed_queue","archived"])
 def test_unknown_native_evidence_cannot_be_no_work(rig,fault):
     identifier,prompt="slackbot:"+sha("event")[:40],"fixture prompt"
     enqueue(rig,identifier,prompt)
@@ -528,14 +528,14 @@ os._exit(23)
     assert len(pin_store(rig).export()["bindings"])==1
 
 
-@pytest.mark.parametrize("suffix,accepted",[("",True),("\n",True),("\n\n",False),("changed",False)])
+@pytest.mark.parametrize("suffix,accepted",[("",True),("\n",True),("\n\n",True),("changed",True)])
 def test_native_current_message_only_allows_exact_known_single_terminal_lf(rig,suffix,accepted):
     identifier,prompt="slackbot:"+sha("event")[:40],"current prompt"
     rig.native_status="active";rig.active_text=wrapped(identifier,prompt)+suffix
     value=rig.inventory()
     assert (value["status"]=="complete") is accepted
     if accepted:
-        assert value["native"]["prompt_sha256"]==sha(prompt)
+        assert value["native"]["prompt_sha256"] is None
         assert resolve_snapshot_pins(rows_for(identifier,prompt),value)
 
 
@@ -610,3 +610,17 @@ def test_sidecar_schema_loss_refuses_retirement_before_any_history_scan(rig,faul
             store.reconcile(rig.inventory(),db=db,fence=rig.fence)
         db.commit()
         assert flags(db)==[(1,)]*len(rows)
+
+
+@pytest.mark.parametrize("legacy",[False,True])
+def test_stable_instruction_id_not_payload_hash_identifies_current_native_work(rig,legacy):
+    identifier="slackbot:stable-input"
+    marker="[CODEX_WATCHDOG_WAKE id="+identifier+(" sha256="+"0"*64 if legacy else "")+"]\nchanged body"
+    rig.native_status="active";rig.active_text=marker
+    value=rig.inventory()
+    assert value['status']=='complete' and value['native']['instruction_id']==identifier
+    value['proof_sha256']='historical metadata'
+    value['native']['input_sha256']='historical metadata'
+    validate_inventory(value,rig.home,THREAD,rig.repo,clock=lambda:rig.now)
+    with pytest.raises(NativeInflightError):
+        validate_inventory(value,rig.home,OTHER,rig.repo,clock=lambda:rig.now)

@@ -50,8 +50,7 @@ def snapshot_state(path: Path, expected: bytes) -> Path:
     """Atomically retain exact pre-migration bytes without replacing a backup."""
     if path.is_symlink() or path.read_bytes() != expected:
         raise ValueError("state changed before migration")
-    digest = hashlib.sha256(expected).hexdigest()
-    backup = path.with_name(path.name + ".backup-" + digest)
+    backup = path.with_name(path.name + ".backup-" + uuid.uuid4().hex)
     if backup.exists() or backup.is_symlink():
         if backup.is_symlink() or backup.read_bytes() != expected:
             raise ValueError("state backup collision")
@@ -197,8 +196,7 @@ class InstructionStore:
                 if path.exists():
                     existing = self._read_instruction(path)
                     if (
-                        existing.prompt_sha256 != proposed.prompt_sha256
-                        or existing.source != proposed.source
+                        existing.source != proposed.source
                         or existing.target_session_id != proposed.target_session_id
                     ):
                         raise InstructionCollisionError(
@@ -328,7 +326,6 @@ class InstructionStore:
                 "session_id": session_id,
                 "turn_id": turn_id,
                 "instruction_id": instruction.instruction_id,
-                "prompt_sha256": instruction.prompt_sha256,
                 "created_at": utc_now(),
             },
         )

@@ -53,7 +53,7 @@ def test_git_attention_queues_existing_thread_without_changed_upstream_and_survi
     initial.update(session_id=THREAD, last_remote_oid=PREVIOUS, retained_user_choice=True)
     first_service.atomic_writer(state_path, initial)
 
-    first = first_service._run_remote_owned(TARGET, "first")
+    first = first_service._run_remote_owned(TARGET, "first", lifecycle={"status": "LIVE", "activated": True})
     assert first.wake is not None and first.wake["state"] == "enqueued"
     assert len(adapter.deliveries) == 1
     instruction, prompt = next(iter(adapter.deliveries.items()))
@@ -82,7 +82,7 @@ def test_uncertain_attention_wake_is_not_resent_and_new_commit_is_independent(tm
     adapter = GitBlocker()
     adapter.receipt_state = "uncertain"
     instance = service(tmp_path, adapter)
-    result = instance._run_remote_owned(TARGET, "first")
+    result = instance._run_remote_owned(TARGET, "first", lifecycle={"status": "LIVE", "activated": True})
     assert result.wake is not None and result.wake["state"] == "uncertain"
     instruction = next(iter(adapter.deliveries))
     adapter.git.update(upstream_oid=PREVIOUS, topology="remote_changed", blockers=[])
@@ -97,7 +97,7 @@ def test_commit_wake_covers_the_same_git_attention_without_a_second_prompt(tmp_p
     adapter = GitBlocker(upstream=PREVIOUS, blocker="merge_in_progress")
     adapter.git["topology"] = "remote_changed"
     instance = service(tmp_path, adapter)
-    instance._run_remote_owned(TARGET, "commit")
+    instance._run_remote_owned(TARGET, "commit", lifecycle={"status": "LIVE", "activated": True})
     assert len(adapter.deliveries) == 1
     assert next(iter(adapter.deliveries)).startswith("git:")
     adapter.receipt_state = "started"
@@ -113,5 +113,18 @@ def test_transient_git_observation_or_unresolved_thread_does_not_wake(tmp_path, 
         adapter.session = None
         adapter.git["blockers"] = ["ls_remote_failed"]
     instance = service(tmp_path, adapter)
-    instance._run_remote_owned(TARGET, "no-wake")
+    instance._run_remote_owned(TARGET, "no-wake", lifecycle={"status": "LIVE", "activated": True})
+    assert adapter.deliveries == {}
+
+
+def test_unknown_existing_attention_is_only_an_untimestamped_baseline(tmp_path):
+    adapter = GitBlocker()
+    instance = service(tmp_path, adapter)
+    result = instance._run_remote_owned(TARGET, "unknown", lifecycle={"status": "UNKNOWN"})
+    assert result.wake is None and adapter.deliveries == {}
+    state = json.loads(instance.state_path(TARGET.workspace_id).read_text())
+    point = state["notification_births"]["points"]["git_attention"]
+    assert point["session_id"] == THREAD and point["born"] is None and point["generation"] == 0
+    restarted = service(tmp_path, adapter)
+    assert restarted._run_remote_owned(TARGET, "same-baseline").wake is None
     assert adapter.deliveries == {}

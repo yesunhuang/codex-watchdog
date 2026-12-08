@@ -436,7 +436,6 @@ def test_synthetic_macos_authenticate_callback_direct_and_own_frozen_parent(rig,
         'live_override_parent',
         'live_override_pipe',
         'non_pipe_stdin',
-        'wrong_exe_sha',
         'idle_owner',
         'foreign_uid',
         'wrong_cb_image',
@@ -448,7 +447,6 @@ def test_synthetic_macos_authenticate_callback_direct_and_own_frozen_parent(rig,
         'post_cursor_changed',
         'post_pipe_closed',
         'post_parent_changed',
-        'post_exe_changed',
     ],
 )
 def test_synthetic_macos_authenticate_callback_refuses_faults(rig, monkeypatch, fault):
@@ -475,8 +473,6 @@ def test_synthetic_macos_authenticate_callback_refuses_faults(rig, monkeypatch, 
     expected_sha = fx.exe_sha
     if fault == 'non_pipe_stdin':
         fx.pipe_ok[0] = False
-    elif fault == 'wrong_exe_sha':
-        expected_sha = 'f' * 64
     elif fault == 'idle_owner':
         monkeypatch.setattr(mac, 'busy', lambda cid: False)
     elif fault == 'foreign_uid':
@@ -518,12 +514,6 @@ def test_synthetic_macos_authenticate_callback_refuses_faults(rig, monkeypatch, 
             calls[0] += 1
             return 99999 if calls[0] > 1 else fx.parents[pid]
         fx.reader.parent_pid = moving_parent
-    elif fault == 'post_exe_changed':
-        calls = [0]
-        def moving_hash(exe):
-            calls[0] += 1
-            return fx.exe_sha if calls[0] == 1 else '0' * 64
-        fx.reader.executable_hash = moving_hash
 
     with pytest.raises(AgentUnavailable):
         mac.authenticate_callback(
@@ -536,6 +526,21 @@ def test_synthetic_macos_authenticate_callback_refuses_faults(rig, monkeypatch, 
             callback_pid=fx.cb_pid,
             stdin_is_pipe=lambda: fx.pipe_ok[0],
         )
+
+
+def test_synthetic_macos_callback_legacy_executable_digest_is_inert(rig):
+    fx = _mac_callback_fixture(rig)
+    fx.reader.executable_hash = lambda exe: pytest.fail('callback must not hash native executable content')
+    result = mac.authenticate_callback(
+        fx.raw, CID, rig.workspace, rig.executable,
+        expected_sha256='f' * 64, reader=fx.reader,
+        callback_pid=fx.cb_pid, stdin_is_pipe=lambda: fx.pipe_ok[0],
+    )
+    assert result['callback_origin_authenticated'] is True
+    assert result['native_writer']['pid'] == rig.process['pid']
+    assert result['native_writer']['birth'] == rig.process['birth']
+    assert result['native_cursor'] == fx.cursor
+    assert result['execution_authorized'] is False
 
 
 @pytest.mark.parametrize(
@@ -584,7 +589,7 @@ def test_synthetic_macos_identity_strict_mode_uid_and_hardlink_guards(
 
     if expect_ok:
         ident = mac._identity(target, directory=directory, tool=tool)
-        assert ident == (1, 42, st_uid, st_mode, 9, 100, 100)
+        assert ident == (1, 42, st_uid, st_mode)
     else:
         with pytest.raises(AgentUnavailable, match='headless_macos_path_untrusted'):
             mac._identity(target, directory=directory, tool=tool)
