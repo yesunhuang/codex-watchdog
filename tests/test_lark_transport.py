@@ -29,7 +29,8 @@ class FakeProvider:
         self.config = LarkConfig("cli_" + uuid.uuid4().hex, "loopback-secret", CHAT, (USER,))
         self.posts = []
         self.failure = None
-        self.delay = 0
+        self.message_received = threading.Event()
+        self.message_response_gate = None
         self.message_chat = CHAT
         self.connections = Queue()
         self.frames = Queue()
@@ -85,8 +86,9 @@ class FakeProvider:
                     self.respond({"code": 0, "expire": 7200, "tenant_access_token": provider.token})
                 else:
                     assert self.headers.get("Authorization") == "Bearer " + provider.token
-                    if provider.delay:
-                        time.sleep(provider.delay)
+                    provider.message_received.set()
+                    if provider.message_response_gate is not None:
+                        provider.message_response_gate.wait(5)
                     if provider.failure:
                         self.respond({"code": 999, "msg": "raw-secret-provider-error"}, provider.failure)
                     else:
@@ -154,6 +156,8 @@ class FakeProvider:
         connection.send(frame.SerializeToString())
 
     def close(self):
+        if self.message_response_gate is not None:
+            self.message_response_gate.set()
         self.ws.shutdown()
         self.http.shutdown()
         self.http.server_close()
@@ -257,12 +261,18 @@ def test_real_sdk_history_failure_has_only_fixed_safe_diagnostic(provider, statu
 
 @pytest.mark.parametrize("failure", [200, 401, 429, 500, "timeout", "identity"])
 def test_actual_http_failures_are_safe_and_do_not_resend_uncertain_notification(provider, tmp_path, failure):
-    if failure == "timeout": provider.delay = 0.2
+    api = provider.api(timeout=2)
+    if failure == "timeout":
+        # Authenticate before withholding the real message response. A tiny
+        # shared auth/send budget can time out before any message is attempted.
+        api.history(100, 108)
+        provider.message_response_gate = threading.Event()
     elif failure == "identity": provider.message_chat = "oc_wrongchat0001"
     else: provider.failure = failure
-    notifier = EnvironmentNotifier(tmp_path, NotificationConfig(lark=provider.config), lark_api=provider.api(timeout=0.05))
+    notifier = EnvironmentNotifier(tmp_path, NotificationConfig(lark=provider.config), lark_api=api)
     event = NotificationEvent("workspace", "waiting", "notification", "Waiting", "Body")
     result = notifier.notify(event)
+    assert provider.message_received.is_set()
     assert result.status != "sent"
     notifier.notify(event)
     messages = [p for p in provider.posts if "/im/v1/messages" in p[0]]
