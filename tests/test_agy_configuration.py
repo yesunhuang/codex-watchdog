@@ -13,6 +13,9 @@ def test_legacy_customization_digest_is_advisory_at_native_preflight(tmp_path,mo
     monkeypatch.setattr(agy_native,'customization_snapshot',
         lambda **kw:pytest.fail('ordinary customization content must not be an execution check'))
     native=agy_native.AgyNative(exe,'a'*64,'b'*64,cwd)
+    # This test isolates the legacy digest check. CI may place tmp_path under
+    # its checkout; the independent inline cwd fence is outside this assertion.
+    monkeypatch.setattr(native,'context_preflight',lambda:None)
     native.preflight()
 
 
