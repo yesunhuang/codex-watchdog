@@ -18,9 +18,9 @@ import uuid
 
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, register, reserve_session, vendor_session
-from .agy_developer_policy import context_snapshot as workspace_context_snapshot
+from .agy_developer_policy import advisory_context_snapshot as workspace_context_snapshot, context_artifact
 from .agy_headless import HeadlessBackend, owner_identity, write_new
-from .agy_native import AgyNative, customization_snapshot, exact_attempt_model, executable_hash, parse_capture, sha
+from .agy_native import AgyNative, advisory_customization_snapshot as customization_snapshot, exact_attempt_model, executable_hash, parse_capture, sha
 from . import agy_catalog, agy_presence
 from .agy_queue import encoded
 from .agy_session_selection import infer_effort_from_model, validate_selection
@@ -397,13 +397,10 @@ def load_completed_application(
     if (qual.get('owner') != current_owner or app.get('owner') != current_owner
             or qual.get('conversation_id') != cid or app.get('conversation_id') != cid
             or qual.get('workspace_identity') != ws_id or app.get('workspace_identity') != ws_id
-            or qual.get('workspace_context_sha256') != workspace_context_sha256
-            or app.get('workspace_context_sha256') != workspace_context_sha256
             or qual.get('executable') != str(exe) or app.get('executable') != str(exe)
             or qual.get('executable_sha256') != executable_sha256
             or app.get('executable_sha256') != executable_sha256
-            or qual.get('configuration_sha256') != configuration_sha256
-            or app.get('configuration_sha256') != configuration_sha256):
+            ):
         raise AgentUnavailable('headless_existing_native_identity_mismatch')
 
     predecessor_q = qual.get('predecessor')
@@ -422,6 +419,12 @@ def load_completed_application(
     for artifact_path, artifact_sha in artifacts.items():
         if not isinstance(artifact_path, str) or not artifact_path:
             raise AgentUnavailable('headless_existing_native_artifacts_invalid')
+        if context_artifact(artifact_path, ws):
+            # Retain the sealed mapping for old receipts. Instruction contents
+            # are evolving inputs, never a live execution authorization pin.
+            _digest(artifact_sha, 'headless_existing_native_artifacts_invalid')
+            verified_artifacts[str(Path(artifact_path))] = artifact_sha
+            continue
         checked_path, _ = _read_pinned_bytes(
             artifact_path, artifact_sha, err='headless_existing_native_artifact_untrusted'
         )
@@ -555,8 +558,6 @@ class ExistingNativeQualified(AgyNative):
             raise AgentUnavailable('headless_existing_native_workspace_untrusted')
         if directory_identity(checked) != self.expected_workspace_identity:
             raise AgentUnavailable('headless_workspace_identity_changed')
-        if workspace_context_snapshot(checked) != self.expected_context_sha256:
-            raise AgentUnavailable('headless_workspace_context_changed')
         verify_native_policy_pins(
             self.native_policy,
             conversation_id=self.native_policy['conversation_id'],

@@ -4,6 +4,18 @@ from codex_watchdog.agy_native import customization_snapshot
 from codex_watchdog.agent_dispatch import AgentUnavailable
 
 
+def test_legacy_customization_digest_is_advisory_at_native_preflight(tmp_path,monkeypatch):
+    from codex_watchdog import agy_native
+    vendor=tmp_path/'vendor';vendor.mkdir();exe=vendor/'agy.exe';exe.write_bytes(b'fixture')
+    cwd=tmp_path/'work';cwd.mkdir()
+    monkeypatch.setattr(agy_native,'executable_hash',lambda path:'a'*64)
+    monkeypatch.setattr(agy_native,'private_path',lambda path:True)
+    monkeypatch.setattr(agy_native,'customization_snapshot',
+        lambda **kw:pytest.fail('ordinary customization content must not be an execution check'))
+    native=agy_native.AgyNative(exe,'a'*64,'b'*64,cwd)
+    native.preflight()
+
+
 def test_v1_pin_stays_byte_exact_while_v2_ignores_only_workspace_trust(tmp_path):
     path=tmp_path/'.gemini/antigravity-cli/settings.json';path.parent.mkdir(parents=True)
     original=dict(toolPermission='strict',permissions=dict(deny=['command(*)']),useG1Credits=False)

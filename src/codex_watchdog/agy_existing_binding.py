@@ -12,7 +12,7 @@ import uuid
 from .agent_dispatch import AgentUnavailable
 from .agy_catalog import directory_identity, exact_uuid, readonly_database, register, reserve_session, vendor_session
 from .agy_headless import HeadlessBackend, KIND, owner_identity, write_new
-from .agy_native import customization_snapshot, executable_hash, sha
+from .agy_native import advisory_customization_snapshot as customization_snapshot, executable_hash, sha
 from .agy_presence import busy
 from .agy_queue import HeadlessQueue, encoded
 from .agy_session_selection import validate_selection
@@ -87,7 +87,7 @@ def bind_existing_native(control, workspace, *, conversation, model, effort, exe
     """
     from . import agy_catalog
     from .agy_automanage import save
-    from .agy_developer_policy import context_snapshot
+    from .agy_developer_policy import advisory_context_snapshot as context_snapshot
     from .agy_discovery_index import watermark
     from .agy_existing_native import ExistingNativeQualified, _reference, load_completed_application
     from .agy_local_route import provider_context

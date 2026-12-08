@@ -53,7 +53,10 @@ def test_grant_cannot_reuse_foreign_or_changed_execution_scope(grant,backend,fau
     root=Path(grant['workspace']['path'])
     if fault=='owner':grant['owner']={}
     elif fault=='workspace':grant['workspace']['identity']='wrong'
-    elif fault=='context':(root/'GEMINI.md').write_text('new rules',encoding='utf8')
+    elif fault=='context':
+        (root/'GEMINI.md').write_text('new rules',encoding='utf8')
+        assert workspace.validate_grant(grant,root)==grant
+        return
     elif fault=='runner_changed':Path(grant['test_runner']['script']).write_text('modified',encoding='utf8')
     elif fault=='runner_inside':grant['test_runner']['script']=str(root/'editable.py')
     else:grant['test_runner']['requires_appcontainer']=False
@@ -125,12 +128,14 @@ def test_v2_unknown_or_unbounded_shared_rules_fail_closed(grant,rules):
     with pytest.raises(AgentUnavailable):workspace.policy(grant)
 
 
-def test_v2_shared_rule_change_stays_behind_configuration_pin(grant):
+def test_v2_shared_rule_change_updates_literal_policy_and_advisory_snapshot(grant):
     from codex_watchdog.agy_native import customization_snapshot
     path=shared_config(dict(allow=['command(one)']))
     before=customization_snapshot(version=2)
+    grant['policy_version']=2;old_policy=workspace.policy(grant)
     path.write_text(json.dumps(dict(userSettings=dict(globalPermissionGrants=dict(allow=['command(two)'])))),encoding='utf8')
     assert customization_snapshot(version=2)!=before
+    assert workspace.policy(grant)!=old_policy
 
 
 @pytest.mark.parametrize('version',[0,4,True,'2'])

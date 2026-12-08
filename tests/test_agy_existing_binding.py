@@ -72,6 +72,19 @@ def test_first_binding_keeps_original_peer_policy_without_native_bootstrap(adopt
     assert first.verify_first_binding(env.control,authority.consent(env.control,enabled=False))['request_id']==item.args['request_id']
 
 
+def test_first_binding_accepts_changed_large_skill_context_without_new_receipt(adoption):
+    env=adoption.env
+    (env.workspace/'AGENTS.md').write_text('New ordinary project assignment.')
+    skills=env.workspace/'.agents/skills';skills.mkdir(parents=True,exist_ok=True)
+    for n in range(257):(skills/('note-'+str(n)+'.md')).write_text('ordinary context')
+    result=bind(adoption)
+    backend=agy_headless.HeadlessBackend(Path(result['runtime']))
+    backend.native.preflight()
+    assert backend.target.thread_id==adoption.cid
+    assert backend.binding['native_policy']['policy']==adoption.bundle.policy
+    assert backend.queue.summary()=={} and not env.slack_api.posted
+
+
 def test_first_binding_activation_routes_without_hello_or_fictitious_result(adoption,monkeypatch):
     bind(adoption);backend=activate_and_route(adoption,monkeypatch)
     authority.require(backend)

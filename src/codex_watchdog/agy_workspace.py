@@ -105,7 +105,7 @@ def validate_grant(grant, workspace):
             or grant.get('workspace_access')!='read-write'
             or not isinstance(grant.get('instruction_reference'),str)
             or not 1<=len(grant['instruction_reference'])<=1024
-            or grant.get('context_sha256')!=grant_context(grant,workspace)):
+            ):
         raise AgentUnavailable('headless_workspace_explicit_grant_invalid')
     if grant.get('policy_version')==3:
         deadline=grant.get('native_timeout_seconds',300)

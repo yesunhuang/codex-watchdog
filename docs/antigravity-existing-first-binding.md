@@ -1,7 +1,7 @@
 # First binding of an existing native coding peer
 
-This is an **unreleased 3.4.2 source-candidate** operation. It is not available
-in the frozen 3.4.1 executable. Use the reviewed candidate SDK for both the
+This operation is available in **3.4.2 and later**. It is not available
+in the frozen 3.4.1 executable. Use the reviewed matching SDK for both the
 configuration command and the supervised worker; verify its actual process
 command line and source bytes. A Git checkout alone does not update a worker.
 
@@ -35,9 +35,11 @@ The original peer's coordinator performs these checks on its own host:
    existing closed [native profile2/3 schema](antigravity-existing-native-schema.md).
    Profile2 is the normal Git-peer path; profile3 requires its separate explicit
    session-override review. Pin exact UUID/root/owner/model/effort, signed CLI,
-   configuration/context, literal policy, startup artifacts and candidate worker
+   literal policy, startup artifacts and candidate worker
    source. Include the required actual host checks. An unapplied template or a
    source-only unit test is not host qualification.
+   In 3.4.3, historical context/configuration content digests are advisory;
+   ordinary instruction/skill edits never require repeating this qualification.
 4. For this first binding, the qualification's `predecessor` is an immutable,
    owner-private snapshot of the **real existing native pre-enrollment state**,
    such as its exact identity/configuration/policy evidence. It is not a made-up

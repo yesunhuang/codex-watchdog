@@ -617,6 +617,27 @@ def test_existing_native_in_place_migration_preserves_identity_history_and_execu
     assert 'HUMAN_REPLY_ACK' in env.slack_api.posted[4]['text']
 
 
+def test_instruction_artifact_keeps_legacy_digest_without_vetoing_execution(qualified_env, monkeypatch):
+    env=qualified_env;cid=str(uuid.uuid4())
+    rec,_=_enroll_strict_existing(env,cid,monkeypatch)
+    authority.disable(env.control);bundle=_make_qualification_bundle(env,cid)
+    agents=env.workspace/'AGENTS.md';historical=agy_native.sha(agents.read_bytes())
+    app=json.loads(bundle.app_path.read_text())
+    app['postimage_artifacts'][str(agents.resolve())]=historical
+    bundle.app_path.write_text(json.dumps(app))
+    existing_native.qualify_existing_session(env.control,conversation=cid,
+        qualification_file=bundle.qual_path,qualification_sha256=bundle.qual_sha,
+        application_file=bundle.app_path,application_sha256=agy_native.sha(bundle.app_path.read_bytes()),
+        vendor_database=env.db_path)
+    existing_native.activate_existing_native_control(env.control)
+    backend=agy_headless.HeadlessBackend(Path(rec['runtime']));before=backend.binding_path.read_bytes()
+    agents.write_text('Changed owner instructions; no permission change.')
+    backend.native.preflight();authority.require(backend)
+    assert backend.binding['native_policy']['artifacts'][str(agents.resolve())]==historical
+    assert backend.binding_path.read_bytes()==before
+    assert existing_native.encoded(backend.native.session_policy())==existing_native.encoded(bundle.policy)
+
+
 def test_existing_native_artifact_drift_blocks_admission_but_warns_after_io(qualified_env, monkeypatch):
     env = qualified_env
     cid = str(uuid.uuid4())

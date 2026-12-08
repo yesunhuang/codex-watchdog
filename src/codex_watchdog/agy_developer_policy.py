@@ -64,6 +64,36 @@ def context_snapshot(workspace):
     return sha(json.dumps(dict(schema_version=1,rows=rows),sort_keys=True).encode())
 
 
+def advisory_context_snapshot(workspace):
+    """Keep legacy provenance fields without making evolving inputs a gate."""
+    try:
+        return context_snapshot(workspace)
+    except Exception:
+        return sha(b'project-context-unavailable-advisory-v1')
+
+
+def context_artifact(path, workspace):
+    """Recognize instruction artifacts without reading or resolving their content."""
+    path = Path(path)
+    if not path.is_absolute():
+        return False
+    try:
+        relative = path.relative_to(workspace).as_posix().casefold()
+    except ValueError:
+        # Legacy host receipts may also list user-level instruction/skill files.
+        home = Path.home()
+        files = ('.agents/AGENTS.md', '.agents/GEMINI.md', '.gemini/AGENTS.md',
+                 '.gemini/GEMINI.md', '.gemini/config/AGENTS.md', '.gemini/config/GEMINI.md')
+        if path in (home / name for name in files):
+            return True
+        return any(home / name in path.parents for name in
+                   ('.gemini/config/rules', '.gemini/config/skills', '.gemini/skills',
+                    '.gemini/antigravity-cli/skills'))
+    return any(relative == name.casefold() or
+               name in ('.agents', '.gemini', '.claude') and relative.startswith(name + '/')
+               for name in CONTEXT)
+
+
 def relative_file(value):
     if (not isinstance(value,str) or not 1<=len(value)<=256
             or re.fullmatch(r'[A-Za-z0-9_./-]+',value) is None

@@ -145,17 +145,16 @@ def _enable_text_fixture(env):
 
 
 @pytest.mark.parametrize('relative',['.agents/hooks.json','.agents/mcp_config.json','.gemini/settings.json'])
-def test_synthetic_stable_project_config_enrolls_but_drift_refuses_before_native(canonical_env,monkeypatch,relative):
+def test_synthetic_project_config_drift_keeps_existing_consent(canonical_env,monkeypatch,relative):
     config=canonical_env.workspace/relative;config.parent.mkdir(parents=True,exist_ok=True)
     config.write_text('{"command":"existing project configuration"}')
     monkeypatch.setattr(subprocess,'Popen',lambda *a,**k:pytest.fail('consent must not execute configuration'))
     _enable_text_fixture(canonical_env)
     assert authority.consent(canonical_env.control)['mode']=='text-only'
+    historical=(canonical_env.control/'consent.json').read_bytes()
     config.write_text('{"command":"changed after consent"}')
-    with pytest.raises(AgentUnavailable,match='workspace_authority_changed'):
-        auto.launch_managed_session(canonical_env.control,request_id=str(uuid.uuid4()),
-            prompt='Must refuse before native',model='gemini-4-carbon-high',effort='high',
-            vendor_database=canonical_env.db_path,provider_api=canonical_env.slack_api)
+    assert authority.consent(canonical_env.control)['mode']=='text-only'
+    assert (canonical_env.control/'consent.json').read_bytes()==historical
     assert canonical_env.slack_api.posted==[]
 
 
@@ -678,7 +677,7 @@ def test_synthetic_drift_disable_public_channel_and_unindexed_uuid_fail_closed(c
         with backend.own_worker():
             pass
 
-    # Re-enable identically, then mutate AGENTS.md -> context drift fails closed!
+    # Re-enable identically; changing AGENTS is not a permission revocation.
     re_en = authority.enable_text_only(
         canonical_env.control,
         canonical_env.workspace,
@@ -692,8 +691,7 @@ def test_synthetic_drift_disable_public_channel_and_unindexed_uuid_fail_closed(c
     )
     assert re_en['status'] == 'workspace_text_enabled_existing_consent'
     (canonical_env.workspace / 'AGENTS.md').write_text('# Mutated instructions\n', encoding='utf8')
-    with pytest.raises(AgentUnavailable, match='headless_workspace_authority_changed'):
-        authority.consent(canonical_env.control)
+    assert authority.consent(canonical_env.control)['mode']=='text-only'
 
 
 def test_synthetic_read_only_migration_from_b712_prototype_with_atomic_backup(canonical_env, monkeypatch):
@@ -841,7 +839,7 @@ def test_owned_source_controller_drift_never_sends_or_replays(canonical_env, mon
     assert len(calls) == 1 and env.slack_api.posted == []
 
 
-def test_context_changed_during_reply_warns_and_keeps_attempt_terminal(canonical_env, monkeypatch):
+def test_context_changed_during_reply_delivers_and_next_input_continues(canonical_env, monkeypatch):
     env = canonical_env
     _enable_text_fixture(env)
     cid = str(uuid.uuid4())
@@ -858,7 +856,6 @@ def test_context_changed_during_reply_warns_and_keeps_attempt_terminal(canonical
         model='gemini-4-neon-high', effort='high', vendor_database=env.db_path, provider_api=env.slack_api)
     backend = agy_headless.HeadlessBackend(Path(receipt['runtime']))
     backend.native.vendor_database = env.db_path
-    original_agents = (env.workspace / 'AGENTS.md').read_text('utf8')
     run = backend.native.run
     def changed(*args, **kwargs):
         result = run(*args, **kwargs)
@@ -869,24 +866,20 @@ def test_context_changed_during_reply_warns_and_keeps_attempt_terminal(canonical
     with backend.own_worker():
         backend.queue.enqueue(reply_id, 'Reply', 'slack_reply')
         work_result = backend.work_once(notifiers[0])
-    assert work_result['outcome'] == 'uncertain'
-    assert work_result['native_outcome'] == 'completed'
-    assert work_result['native_completed'] is True
-    assert work_result['verification_warning_reason'] == 'headless_workspace_authority_changed'
-    assert 'post_IO_context_drift' in work_result['verification_warnings']
+    assert work_result['outcome'] == 'completed'
+    assert 'post_IO_context_drift' not in work_result.get('verification_warnings',[])
     assert work_result['notification']['status'] == 'sent'
     assert work_result['automatic_retry'] is False
     assert len(env.slack_api.posted) == 2
     warning = env.slack_api.posted[-1]
     assert warning['channel'] == 'C0PRIVATE01'
-    assert 'UNVERIFIED / PARTIAL' in warning['text'] and 'Native ACK' in warning['text']
-    assert backend.queue.summary() == {'completed': 1, 'uncertain': 1}
+    assert 'Native ACK' in warning['text']
+    assert backend.queue.summary() == {'completed': 2}
     assert backend.queue.take() is None
     assert (backend.directory / 'native-attempts' / (agy_native.sha(reply_id.encode()) + '.claim.json')).exists()
     assert backend.queue.enqueue(reply_id, 'Reply', 'slack_reply') == 'duplicate'
 
-    # Restoring AGENTS.md allows later independent inputs to complete normally without replaying reply_id.
-    (env.workspace / 'AGENTS.md').write_text(original_agents, encoding='utf8')
+    # A later independent input works with the changed instructions still present.
     backend.native.run = run
     next_id = str(uuid.uuid4())
     with backend.own_worker():
@@ -895,7 +888,7 @@ def test_context_changed_during_reply_warns_and_keeps_attempt_terminal(canonical
     assert next_result['outcome'] == 'completed'
     assert next_result['input_id'] == next_id
     assert len(env.slack_api.posted) == 3
-    assert backend.queue.summary() == {'completed': 2, 'uncertain': 1}
+    assert backend.queue.summary() == {'completed': 3}
 
 
 def test_existing_launch_fails_before_claim_when_live_worker_or_pending_fifo_exists(canonical_env, monkeypatch):
